@@ -1,0 +1,14 @@
+[Unit]
+Description=Watch for heavy agent work outside compute
+After=default.target
+
+[Service]
+ExecStart=%h/.local/bin/compute-gate watch
+Restart=always
+RestartSec=2
+UMask=0077
+MemoryMax=64M
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

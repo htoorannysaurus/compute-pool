@@ -1,0 +1,45 @@
+[
+  {
+    "id": "server",
+    "label": "Home server",
+    "sub": "home-server",
+    "cpu": "6-core desktop CPU",
+    "cores": 6,
+    "threads": 12,
+    "ram": 16,
+    "unified_mem": true,
+    "gpu": "Integrated graphics",
+    "gpu_cores": 7,
+    "slots": 3,
+    "role": "Tests, builds, services"
+  },
+  {
+    "id": "pc",
+    "label": "PC",
+    "sub": "Linux or Windows",
+    "cpu": "8-core desktop CPU",
+    "cores": 8,
+    "threads": 16,
+    "offload_threads": 10,
+    "ram": 32,
+    "gpu": "Desktop graphics card",
+    "gpu_cores": 2560,
+    "vram": 8,
+    "slots": 1,
+    "role": "Heavy batch jobs; pauses for games"
+  },
+  {
+    "id": "mac",
+    "label": "MacBook Pro",
+    "sub": "Laptop",
+    "cpu": "Apple silicon",
+    "cores": 10,
+    "threads": 10,
+    "ram": 32,
+    "unified_mem": true,
+    "gpu": "Apple GPU",
+    "gpu_cores": 16,
+    "slots": 2,
+    "role": "Xcode, Swift, Whisper, low-priority batch jobs"
+  }
+]

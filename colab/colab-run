@@ -1,0 +1,2101 @@
+#!/usr/bin/env python3
+"""colab-run: run a batch command (builds, tests, renders, training, anything Linux) on a Google Colab runtime
+instead of your own machine. Inputs are rsynced to the SAME absolute paths on the runtime, so commands
+and scripts with paths under your home folder work unchanged; whatever lands in --out comes back.
+
+  colab-run [--gpu] [--priority high|normal|background] [--gpu-mem GB] [--project NAME] [--no-t4] [--kick]
+            [--git] [--in PATH]... [--profile NAME]... [--out DIR]... [--cwd DIR] [--timeout MIN] -- 'shell command'
+      --git: upload the repo around --cwd (git-tracked files only, never .env/keys/credentials) as a fresh one-commit repo
+      --priority: high (waiting on it) > normal (default) > background (only runs on an already-running GPU)
+      --gpu-mem: GPU memory needed in GB (default 1); queue waits until the card has room
+      --project: project name for the half-spot cap while other projects wait (COMPUTE_PROJECT_GROUPS groups folders)
+      --no-t4: skip the secondary account's T4 fallback (same as COLAB_T4_FALLBACK=0)
+      --kick: allow this high-priority job to kick a running background job (off by default)
+  colab-run repo [--timeout MIN] [--priority P] -- 'cmd'   a check/test command from this git repo on the CPU runtime:
+      git files only (never .env/keys/credentials), the same "changed since main", this machine's Node,
+      lockfile install cached on the runtime; billed to the project (repo folder name)
+  colab-run account [primary|secondary]   show or switch the Google account whose units are used (waits for jobs)
+  colab-run status            runtimes, balance, burn rate, jobs running
+  colab-run line              the one GPU line: who runs, then who waits, in order (with priority, project, GPU memory)
+  colab-run kick [on|off]     show or toggle whether high-priority jobs may kick running background jobs (default off)
+  colab-run up [--gpu]        start (or reuse) the runtime and set it up, no job
+  colab-run down [--gpu|--all]  stop our runtimes now
+  colab-run ssh [--gpu]       interactive shell on the runtime
+  colab-run history [--days N]   units per day (account total and per caller)
+  colab-run reap              (from cron, every 5 min) stop runtimes idle past their keep time
+
+Runtimes: pool-cpu-1 and pool-cpu2-1 = CPU high-RAM (8 threads, 50 GB, 0.26 units/h). --gpu = one GPU, tried in the order of GPU_CHAIN.
+Blender is at ~/opt/blender-5.3.1-linux-x64/blender, also `blender` on PATH. On a GPU runtime it renders Cycles on the GPU
+(OptiX) even when a script asks for CPU.
+Profiles (--profile): named sets of input paths, in ~/.config/colab-remote/profiles.json.
+Runtimes stop themselves some time after the last job (keep_min below); jobs never stop a runtime mid-run.
+Settings: ~/.config/compute-pool/config.env. Notes: README.md beside this file.
+"""
+import argparse, fcntl, hashlib, json, os, re, shlex, shutil, signal, subprocess, sys, threading, time
+from collections import Counter
+from datetime import datetime, timedelta
+from pathlib import Path
+
+HOME = Path.home()
+
+
+def load_settings():
+    """KEY=VALUE lines from the pool's settings file. The environment wins, and what this starts (ssh, proxy.sh) gets them too."""
+    f = Path(os.environ.get("COMPUTE_POOL_CONFIG") or HOME / ".config/compute-pool/config.env")
+    try: lines = f.read_text().splitlines()
+    except OSError: return
+    for l in lines:
+        k, eq, v = l.strip().partition("=")
+        if eq and k.strip() and not k.startswith("#"): os.environ.setdefault(k.strip(), v.strip().strip("\"'"))
+
+
+load_settings()
+HERE = Path(os.path.realpath(__file__)).parent
+SSH_CFG = HERE / "ssh_config"
+os.environ.setdefault("COLAB_REMOTE_DIR", str(HERE))      # ssh_config finds proxy.sh through it
+STATE = HOME / ".cache" / "colab-remote"
+HISTORY = HOME / ".local" / "state" / "colab-run" / "history.jsonl"
+COLAB = str(HOME / ".local/bin/colab")
+# Which Google account's Colab units to use. "primary" = the colab CLI's default sign-in. "secondary" = an optional second account
+# with a CLI sign-in of its own in ~/.local/state/colab-secondary, used only when COLAB_ACCOUNTS=primary,secondary.
+# Switch with `colab-run account NAME`.
+ACCOUNT_FILE = HOME / ".config/colab-remote/account"
+KICK_FILE = HOME / ".config/colab-remote/kick"
+PRIO_MAP = {"high": "high", "urgent": "high", "normal": "normal", "default": "normal",
+            "background": "background", "bg": "background", "low": "background"}
+PRIO_RANK = {"high": 0, "normal": 1, "background": 2}
+# "ml-project=ml-,train-;my-app=": folders with these names or prefixes count as one project, the same setting `compute` reads
+PROJECT_GROUPS = [(n.strip(), tuple(p.strip().lower() for p in pre.split(",") if p.strip())) for n, _, pre in
+                  (g.partition("=") for g in os.environ.get("COMPUTE_PROJECT_GROUPS", "").split(";")) if n.strip()]
+ACCOUNTS = {
+    "primary": dict(data=None, sessions=str(HOME / ".config/colab-cli/sessions.json")),
+    "secondary": dict(data=str(HOME / ".local/state/colab-secondary/data"),
+                      sessions=str(HOME / ".local/state/colab-secondary/sessions.json")),
+}
+ACCOUNTS = {k: v for k, v in ACCOUNTS.items() if k == "primary" or k in os.environ.get("COLAB_ACCOUNTS", "primary").split(",")}
+SSH_KEY = os.path.expanduser(os.environ.get("COLAB_SSH_KEY", "~/.ssh/colab_pool"))      # ssh_config names the same key
+# Ports of this machine a job on the runtime may reach at its own localhost, like "8000,5173". None unless you ask for it.
+FORWARD_PORTS = [x.strip() for x in os.environ.get("COLAB_FORWARD_PORTS", "").split(",") if x.strip().isdigit()]
+
+
+def account_env(acct):
+    a = ACCOUNTS[acct]
+    e = dict(os.environ, PYTHON_KEYRING_BACKEND="keyrings.alt.file.PlaintextKeyring", COLAB_SESSIONS=a["sessions"])
+    if a["data"]: e["XDG_DATA_HOME"] = a["data"]
+    else: e.pop("XDG_DATA_HOME", None)
+    return e
+
+
+ACCOUNT = os.environ.get("COLAB_ACCOUNT") or (ACCOUNT_FILE.read_text().strip() if ACCOUNT_FILE.exists() else "primary")
+if ACCOUNT not in ACCOUNTS: sys.exit(f"[colab-run] account {ACCOUNT} is not in COLAB_ACCOUNTS")
+ENV = account_env(ACCOUNT)
+SUFFIX = {"secondary": "", "primary": "-1"}   # runtime names differ per account so state, lanes and ssh never mix
+BOXES = {
+    # lanes: jobs run at once on the runtime (more wait in a shared queue); rate: units/h, measured in 2026 unless it says so
+    # vram: usable GPU memory budget in GB (leaving ~1-4 GB headroom below hardware capacity so neighbours don't OOM)
+    # keep_min: minutes a runtime stays on after its last job. Short for the ones that cost a lot.
+    "cpu": dict(name="pool-cpu", new=["--high-mem"], keep_min=240, label="CPU high-RAM", lanes=6, rate=0.26, vram=None),
+    "cpu2": dict(name="pool-cpu2", new=["--high-mem"], keep_min=60, label="CPU high-RAM, second", lanes=6, rate=0.26, vram=None),   # primary account only
+    "t4":  dict(name="pool-t4", new=["--gpu", "T4", "--high-mem"], keep_min=10, label="T4 GPU high-RAM", lanes=4, rate=2.17, vram=14.0),
+    # The primary account's GPU: a job asks for "t4" and ensure_box takes the first of GPU_CHAIN that Colab has free.
+    "h100": dict(name="pool-h100", new=["--gpu", "H100"], keep_min=5, label="H100 GPU (26 vCPU)", lanes=13, rate=18.0, vram=76.0),   # rate estimated
+    "g4":  dict(name="pool-g4", new=["--gpu", "G4"], keep_min=5, label="G4 GPU (48 vCPU)", lanes=16, rate=11.0, vram=92.0),   # rate estimated
+    "a100": dict(name="pool-a100", new=["--gpu", "A100"], keep_min=5, label="A100 GPU", lanes=6, rate=9.59, vram=38.0),
+    "l4": dict(name="pool-l4", new=["--gpu", "L4"], keep_min=240, label="L4 GPU (12 vCPU)", lanes=5, rate=2.73, vram=21.0),
+}
+GPU_COOL = {"h100": 3600, "g4": 1800, "l4": 3600, "a100": 3600}   # seconds a refused kind is left alone (COLAB_GPU_SWITCH=1)
+GPU_CHAIN = ("h100", "g4", "a100", "l4")   # tried in this order. The big ones cost 4 to 7 times the L4: put "l4" first to spend less
+for _b in BOXES.values():
+    _b["name"] += SUFFIX[ACCOUNT]
+MAX_HOURS = 24         # Google's 24 h ceiling on the bigger plans; at 24 h new jobs wait and restart between jobs; reap force-stops at 25 h
+try: PROFILES = json.loads((HOME / ".config/colab-remote/profiles.json").read_text())   # {"my-dataset": ["~/data/set1", "~/models/base"]}
+except (OSError, ValueError): PROFILES = {}
+EXCLUDES = ["*.blend1", "node_modules", ".git", "__pycache__"]
+
+
+def log(msg):
+    print(f"[colab-run] {msg}", file=sys.stderr, flush=True)
+
+
+def colab(*args, timeout=120, env=None):
+    try:
+        return subprocess.run([COLAB, "--config", ENV["COLAB_SESSIONS"], *args], capture_output=True, text=True, timeout=timeout, env=env or ENV)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", "timeout")
+
+
+def usage():
+    out = colab("usage", timeout=60).stdout
+    d = {}
+    for line in out.splitlines():
+        if line.startswith("Current balance:"): d["balance"] = float(line.split(":")[1].split()[0])
+        if line.startswith("Usage rate:"): d["rate"] = float(line.split(":")[1].split("/")[0])
+        if line.startswith("Active assignments:"): d["active"] = int(line.split(":")[1])
+    return d
+
+
+def balance():
+    """usage() from the log the reaper writes every 5 min (a live call takes 1.2 s, twice per job); live when that is old."""
+    try:
+        with open(HISTORY.parent / "balance.jsonl", "rb") as f:
+            f.seek(0, 2); f.seek(max(0, f.tell() - 4000)); rows = [json.loads(l) for l in f.read().decode().splitlines()[1:]]
+        d = next(r for r in reversed(rows) if r.get("account") == ACCOUNT)
+        if d.get("balance") is not None and time.time() - datetime.fromisoformat(d["ts"]).timestamp() < 900: return d
+    except Exception: pass
+    return usage()
+
+
+def put(path, text):
+    """Write a small state file in one step (temp file, then rename), so a reader or a second writer never meets half of it."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
+    tmp.write_text(text); os.replace(tmp, path)
+
+
+def ask_sessions():
+    """Our runtimes that are live. Read-only (sessions_ro.py): `colab sessions` would prune a just-created runtime
+    from the CLI's local list, and the ssh proxy would then auto-create a wrong-shape one under the same name."""
+    py = str(HOME / ".local/share/uv/tools/google-colab-cli/bin/python")
+    for _ in range(5):
+        try:
+            r = subprocess.run([py, "-I", str(HERE / "sessions_ro.py")], capture_output=True, text=True, timeout=60, env=ENV)
+            d = json.loads(r.stdout.strip().splitlines()[-1])
+            return {n for n, v in d.items() if v == "live" and n in {b["name"] for b in BOXES.values()}}
+        except Exception:
+            time.sleep(3)
+    log("Colab did not answer the session list; try again in a minute"); sys.exit(3)
+
+
+LIVE_TTL = 10
+
+
+def live_sessions(fresh=False):
+    """ask_sessions(), one answer shared by every job for LIVE_TTL seconds: each question loads the colab package (1 s of CPU), and
+    30 jobs waiting for a GPU asked twice every 15 s. fresh: only an answer asked for after this call began."""
+    f = STATE / f"live-{ACCOUNT}.json"; t0 = time.time(); STATE.mkdir(parents=True, exist_ok=True)
+    def known():
+        try: d = json.loads(f.read_text())
+        except (OSError, ValueError): return None
+        return set(d["live"]) if (d["asked"] >= t0 if fresh else 0 <= time.time() - d["asked"] < LIVE_TTL) else None
+    r = known()
+    if r is not None: return r
+    with open(STATE / f"live-{ACCOUNT}.lock", "a+") as h:
+        fcntl.flock(h, fcntl.LOCK_EX)
+        r = known()
+        if r is None:
+            asked = time.time(); r = ask_sessions(); put(f, json.dumps(dict(asked=asked, live=sorted(r))))
+        return r
+
+
+def forget_sessions():
+    (STATE / f"live-{ACCOUNT}.json").unlink(missing_ok=True)
+
+
+def master_pids(name):
+    """ssh master processes for this runtime, found by their argv (ssh ... ControlMaster=yes ... NAME), whatever options
+    sit in between (so a -R forward does not hide them), plus the colab proxy under them."""
+    out = []
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit(): continue
+        try: argv = (d / "cmdline").read_bytes().split(b"\0")
+        except OSError: continue
+        argv = [x.decode(errors="replace") for x in argv if x]
+        if not argv: continue
+        if (os.path.basename(argv[0]) == "ssh" and "ControlMaster=yes" in argv and argv[-1] == name) or \
+           ("--proxy-mode" in argv and "-s" in argv and argv[argv.index("-s") + 1:argv.index("-s") + 2] == [name]):
+            out.append(int(d.name))
+    return out
+
+
+def kill_master(name, why=""):
+    """Close this runtime's ssh master properly (an orphaned one keeps the runtime's only ssh slot: HTTP 429)."""
+    subprocess.run(["ssh", "-F", str(SSH_CFG), "-O", "exit", name], env=ENV, capture_output=True)
+    time.sleep(0.5)
+    pids = master_pids(name)
+    for pid in pids:
+        try: os.kill(pid, 15)
+        except OSError: pass
+    if pids:
+        time.sleep(1)
+        for pid in master_pids(name):
+            try: os.kill(pid, 9)
+            except OSError: pass
+        log(f"killed {len(pids)} leftover ssh process(es) for {name} (pids {' '.join(map(str, pids))})" + (f": {why}" if why else ""))
+    for f in sockets(name):
+        f.unlink(missing_ok=True)
+
+
+def sockets(name):
+    """This runtime's control socket (and ssh's temporary ones, cm-NAME.XXXX). Exact on purpose: a plain cm-pool-t4* also
+    matched cm-pool-t4-1, so work on one account's runtime deleted the other account's live socket."""
+    return [f for f in [STATE / f"cm-{name}", *STATE.glob(f"cm-{name}.*")] if f.exists()]
+
+
+def proc_age(pid):
+    try:
+        start = int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19]) / os.sysconf("SC_CLK_TCK")
+        return float(open("/proc/uptime").read().split()[0]) - start
+    except Exception: return 0
+
+
+def orphan_masters():
+    """Masters alive with their control socket gone: they hold the runtime's one ssh slot and nothing can use them.
+    Only ones older than two minutes: a master that is still connecting has no socket yet (waiting jobs killed every
+    new connection that way once)."""
+    found = []
+    for b in BOXES.values():
+        n = b["name"]
+        if any(proc_age(p) > 120 for p in master_pids(n)) and not sockets(n):
+            found.append(n)
+    return found
+
+
+def kill_remote(name, tag):
+    """Stop a tagged job on the runtime, everything it started included (it runs in a session of its own)."""
+    pat = shlex.quote(tag.replace("COLABJOB", "COLABJO[B]", 1))      # so the search never finds the shell that is searching
+    find = f"for p in $(pgrep -f {pat}); do s=$(ps -o sid= -p $p | tr -d ' '); [ \"$s\" = \"$p\" ] && pkill -SIG -s $s; done; "
+    subprocess.run(["ssh", "-F", str(SSH_CFG), name, find.replace("SIG", "TERM") + "sleep 2; " + find.replace("SIG", "KILL") + "true"],
+                   env=ENV, capture_output=True, timeout=60)
+
+
+def owner_gone(tag):
+    """True when the colab-run that started this tagged job is no longer running here."""
+    m = re.fullmatch(r"COLABJOB(\d+)x(\d+)", tag)
+    if not m: return False
+    try:
+        args = Path(f"/proc/{m[1]}/cmdline").read_bytes()
+        born = int(Path(f"/proc/{m[1]}/stat").read_text().rsplit(")", 1)[1].split()[19]) / os.sysconf("SC_CLK_TCK")
+        boot = next(int(l.split()[1]) for l in Path("/proc/stat").read_text().splitlines() if l.startswith("btime"))
+    except FileNotFoundError: return True
+    except (OSError, ValueError, StopIteration): return False
+    return b"colab-run" not in args or boot + born > int(m[2]) + 5      # the number was given to another program since
+
+
+def left_behind(name):
+    """Tags of jobs still running on this machine whose colab-run was killed outright, so it could not stop them there."""
+    r = subprocess.run(["ssh", "-F", str(SSH_CFG), name, "ps -eo args | grep -oE '^(setsid -w )?bash -c : COLABJO[B][0-9]+x[0-9]+'"],
+                       env=ENV, capture_output=True, text=True, timeout=30)
+    return {t for t in re.findall(r"COLABJOB\d+x\d+", r.stdout) if owner_gone(t)}
+
+
+def stop_left_behind():
+    """Every job is started from this machine, so one without its colab-run here is wasted time. Looks twice; only over a connection that is already up."""
+    for b in BOXES.values():
+        n = b["name"]
+        try:
+            if not state_file(n).exists() or not sockets(n): continue
+            found = left_behind(n)
+            if not found: continue
+            time.sleep(5)
+            for t in found & left_behind(n):
+                kill_remote(n, t); print(f"{datetime.now():%F %T} reap: stopped {t} left behind on {n}")
+        except (OSError, subprocess.SubprocessError) as e: print(f"{datetime.now():%F %T} reap: could not look for left-behind jobs on {n}: {type(e).__name__}")
+
+
+def net(name, argv, check=False, what="copy", tag=None, **kw):
+    """Run an ssh/rsync command against the runtime. A dropped connection (ssh 255, rsync 10/12/30/35/255) reconnects and
+    retries once; if the runtime itself is gone, exit 75 so the whole job reruns once on a fresh runtime. A tagged job
+    (see tagged()) is stopped there before the retry, so two copies never run at once."""
+    kw.setdefault("env", ENV)
+    for attempt in (1, 2):
+        r = subprocess.run(argv, **kw)
+        if r.returncode not in (10, 12, 30, 35, 255):   # ssh 255; rsync socket/protocol/timeout codes
+            break
+        if lost(name):
+            log(f"the runtime went away during the {what}"); sys.exit(75)
+        if attempt == 1:
+            log(f"ssh dropped during the {what}; reconnecting and retrying once")
+            ensure_master(name)   # leaves a live shared connection alone; rebuilds it only if it is dead
+            if tag: kill_remote(name, tag); log("stopped the first copy of the job on the runtime")
+    if check and r.returncode != 0:
+        err = getattr(r, "stderr", "") or ""
+        log(f"{what} failed (rc {r.returncode}): {str(err)[-600:]}"); sys.exit(4)
+    return r
+
+
+def ssh(name, remote, timeout=None, check=False, **kw):
+    argv = ["ssh", "-F", str(SSH_CFG), name, remote]
+    return net(name, argv, check=check, what=kw.pop("what", "remote command"), timeout=timeout, **kw)
+
+
+def tagged(remote):
+    """(tag, command): the command in a session of its own on the runtime, marked so kill_remote can find all of it."""
+    tag = f"COLABJOB{os.getpid()}x{int(time.time())}"
+    return tag, f"setsid -w bash -c {shlex.quote(': ' + tag + '; ' + remote)}"
+
+
+def ensure_master(name):
+    """Colab allows one SSH connection per runtime, so one master connection carries every ssh/rsync."""
+    base = ["ssh", "-F", str(SSH_CFG)]
+    if subprocess.run(base + ["-O", "check", name], env=ENV, capture_output=True).returncode == 0:
+        return
+    STATE.mkdir(parents=True, exist_ok=True)
+    ml = open(STATE / f"{name}.master.lock", "a+"); fcntl.flock(ml, fcntl.LOCK_EX)   # one job rebuilds it
+    if subprocess.run(base + ["-O", "check", name], env=ENV, capture_output=True).returncode == 0:
+        ml.close(); return
+    kill_master(name, "the connection was dead (socket gone or not answering)")
+    for attempt in range(3):
+        try:
+            r = subprocess.run(base + ["-f", "-N", "-o", "ControlMaster=yes", "-o", "ConnectTimeout=40",
+                                      *[x for port in FORWARD_PORTS for x in ("-R", f"{port}:127.0.0.1:{port}")], name],
+                               env=ENV, capture_output=True, text=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            r = subprocess.CompletedProcess([], 124, "", "ssh did not connect within 90s")
+        if r.returncode == 0: return
+        log(f"ssh to {name} failed (try {attempt + 1} of 3): {r.stderr.strip()[-200:]}")
+        kill_master(name, "a failed connect left it behind")
+        if "429" in r.stderr:  # a dead client still holds the runtime's one ssh slot
+            colab("ssh", "-s", name, "--force", "-i", SSH_KEY + ".pub", "--", "true", timeout=60)
+        time.sleep(3)
+    ml.close()
+    log("could not open the ssh connection: " + r.stderr[-500:]); sys.exit(3)
+
+
+def stop_box(name):
+    """Stop a runtime and wait until Colab no longer lists it: a `colab new` right after a stop can get the dying VM back."""
+    r = colab("stop", "-s", name, timeout=120)
+    for _ in range(30):
+        if name not in live_sessions(fresh=True): break
+        time.sleep(3)
+    time.sleep(15)
+    kill_master(name)
+    return r
+
+
+def lost(name):
+    """True when the runtime went away under a job (connection gone and Colab no longer lists it)."""
+    return subprocess.run(["ssh", "-F", str(SSH_CFG), "-O", "check", name], env=ENV, capture_output=True).returncode != 0 \
+        and name not in live_sessions(fresh=True)
+
+
+def state_file(name):
+    STATE.mkdir(parents=True, exist_ok=True)
+    return STATE / f"{name}.json"
+
+
+def read_state(name):
+    """The runtime's state. A damaged file counts as a runtime used when the file was last written, and never stops a job."""
+    f = state_file(name)
+    try: return json.loads(f.read_text())
+    except FileNotFoundError: return {}
+    except ValueError:
+        try: d = json.JSONDecoder().raw_decode(f.read_text())[0]; return d if isinstance(d, dict) else {}
+        except (OSError, ValueError): pass
+        try: m = f.stat().st_mtime
+        except OSError: return {}
+        return dict(started=m, last_used=m)
+
+
+def touch(name, **extra):
+    f = state_file(name)
+    with open(STATE / f"{name}.json.lock", "a+") as h:
+        fcntl.flock(h, fcntl.LOCK_EX)
+        d = dict(read_state(name), **extra, last_used=time.time())
+        keep = os.environ.get("COLAB_GPU_KEEP_MIN")   # set by the Compute connector: a GPU it turned on goes off soon after
+        if not keep: d.pop("keep_min", None)          # any other job using the runtime brings back the usual keep time
+        elif "started" in extra and any(b["name"] == name and b["vram"] for b in BOXES.values()): d["keep_min"] = float(keep)
+        put(f, json.dumps(d))
+
+
+def schedule_reap(name):
+    """A detached timer that stops the runtime once its keep time passes with no new job (cron is the backstop). One per runtime:
+    it sleeps until the state file is keep_min old (each job rewrites it), so a job does not leave a timer of its own."""
+    keep = int(next(b["keep_min"] for b in BOXES.values() if b["name"] == name) * 60 + 20)
+    f = shlex.quote(str(state_file(name)))
+    loop = (f"while [ -f {f} ]; do i=$(( $(date +%s) - $(stat -c %Y {f} || date +%s) )); "
+            f"[ $i -lt {keep} ] || exec {shlex.quote(os.path.realpath(__file__))} reap >> {shlex.quote(str(STATE / 'reap.log'))} 2>&1; sleep $(( {keep} - i + 1 )); done")
+    subprocess.Popen(["flock", "-n", str(STATE / f"{name}.reap-timer"), "sh", "-c", loop],
+                     start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+BOOTSTRAP = r'''set -e
+if [ ! -e /root/.pool-ready ]; then
+  export DEBIAN_FRONTEND=noninteractive
+  (apt-get -qq update && apt-get -qq install -y rsync zstd libxi6 libxkbcommon0 libsm6 libxrender1 libxxf86vm1 libgl1 \
+     libegl1 libegl-mesa0 libxfixes3 libxrandr2) >/dev/null 2>&1 &
+  mkdir -p @HOME@/opt && cd @HOME@/opt
+  [ -x blender-5.3.1-linux-x64/blender ] || curl -sfL https://download.blender.org/release/Blender5.3/blender-5.3.1-linux-x64.tar.xz | tar xJ
+  wait
+  mkdir -p /opt/pool
+  cat > /opt/pool/cycles_gpu.py <<'PY'
+import bpy
+from bpy.app.handlers import persistent
+def _gpu():
+    try:
+        p = bpy.context.preferences.addons["cycles"].preferences
+        for kind in ("OPTIX", "CUDA"):
+            try:
+                p.compute_device_type = kind; p.get_devices()
+                devs = [d for d in p.devices if d.type == kind]
+                if devs:
+                    for d in p.devices: d.use = d.type == kind
+                    return kind
+            except Exception: pass
+    except Exception: pass
+    return None
+KIND = _gpu()
+@persistent
+def _pre(scene, *a):
+    if KIND and scene.render.engine == "CYCLES": scene.cycles.device = "GPU"
+bpy.app.handlers.render_pre.append(_pre)
+print("[colab-run] Cycles GPU hook:", KIND, flush=True)
+PY
+  B=@HOME@/opt/blender-5.3.1-linux-x64/blender
+  if command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; then
+    printf '#!/bin/bash\nif [ "$1" = -b ] || [ "$1" = --background ]; then a=$1; shift; exec %s "$a" -P /opt/pool/cycles_gpu.py "$@"; fi\nexec %s "$@"\n' "$B" "$B" > /usr/local/bin/blender
+  else
+    printf '#!/bin/bash\nexec %s "$@"\n' "$B" > /usr/local/bin/blender
+  fi
+  chmod +x /usr/local/bin/blender
+  touch /root/.pool-ready
+fi
+if [ ! -e /root/.pool-browser ]; then
+  export DEBIAN_FRONTEND=noninteractive
+  cd /tmp && curl -sfLO https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+  apt-get -qq install -y ./google-chrome-stable_current_amd64.deb fonts-noto-color-emoji fonts-noto-core fonts-symbola >/dev/null 2>&1 || \
+    apt-get -qq install -y ./google-chrome-stable_current_amd64.deb fonts-noto-color-emoji fonts-noto-core >/dev/null 2>&1
+  mkdir -p /opt/pool/pw && cd /opt/pool/pw && { [ -d node_modules/playwright-core ] || { npm init -y >/dev/null; npm i playwright-core@1 >/dev/null 2>&1; }; }
+  # Playwright's own ffmpeg, so recordVideo works without each job installing it
+  node /opt/pool/pw/node_modules/playwright-core/cli.js install ffmpeg >/dev/null 2>&1 || true
+  if nvidia-smi -L >/dev/null 2>&1; then
+  mkdir -p /usr/share/glvnd/egl_vendor.d /etc/vulkan/icd.d
+  echo '{"file_format_version":"1.0.0","ICD":{"library_path":"/usr/lib64-nvidia/libEGL_nvidia.so.0"}}' > /usr/share/glvnd/egl_vendor.d/10_nvidia.json
+  echo '{"file_format_version":"1.0.0","ICD":{"library_path":"/usr/lib64-nvidia/libGLX_nvidia.so.0","api_version":"1.3.0"}}' > /etc/vulkan/icd.d/nvidia_icd.json
+  fi
+  fc-cache -f >/dev/null 2>&1 || true
+  touch /root/.pool-browser
+fi
+echo "ready $(nproc) cpus, $(free -g | awk '/Mem/{print $2}') GB, gpu: $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null || echo none)"
+'''.replace("@HOME@", str(HOME))
+
+
+def gpu_cooling(kind):
+    f = STATE / f"{kind}-refused"
+    try: return time.time() - float(f.read_text().split()[0]) < GPU_COOL.get(kind, 3600)
+    except Exception: return False
+
+
+def drain_and_stop(name):
+    """Let the jobs running on a runtime finish (its busy lock, exclusive), then stop it. New jobs no longer pick it."""
+    if name not in live_sessions(): return
+    log(f"switching from {name}: waiting for the jobs running there to finish, then stopping it")
+    bl = open(STATE / f"{name}.busy", "a+"); fcntl.flock(bl, fcntl.LOCK_EX)
+    stop_box(name); state_file(name).unlink(missing_ok=True)
+    fcntl.flock(bl, fcntl.LOCK_UN); bl.close()
+    log(f"{name} stopped")
+
+
+class NextGpu(Exception):
+    """Pick a GPU again: this one was refused, or another one came up while we waited."""
+
+
+def box_busy(name):
+    with open(STATE / f"{name}.busy", "a+") as h:
+        try: fcntl.flock(h, fcntl.LOCK_EX | fcntl.LOCK_NB); fcntl.flock(h, fcntl.LOCK_UN); return False
+        except BlockingIOError: return True
+
+
+GPU_RETRY = 150   # with no GPU up, ask again for one this long after it was refused
+
+
+def refused_ago(kind):
+    try: return time.time() - float((STATE / f"{kind}-refused").read_text().split()[0])
+    except Exception: return 1e9
+
+
+def pick_gpu():
+    """The primary account's GPU for the next job, from GPU_CHAIN, never the T4. None: all matching GPUs were just refused, so
+    wait. A running GPU is always used as it is (if it has enough GPU memory for this job); COLAB_GPU_SWITCH=1 tries the first of the chain that is free."""
+    live = live_sessions()
+    need = job_gpu_mem()
+    chain = [k for k in GPU_CHAIN if (BOXES[k]["vram"] or 0) >= need]
+    if not chain: chain = list(GPU_CHAIN)
+    cur = next((k for k in GPU_CHAIN if BOXES[k]["name"] in live), None)
+    if cur is None: return next((k for k in chain if refused_ago(k) > GPU_RETRY), None)
+    if (BOXES[cur]["vram"] or 0) < need: return None   # running GPU is too small for this job's --gpu-mem; wait
+    # A GPU that is up stays, idle or not (switching costs minutes); the chain is only for when none is up
+    if os.environ.get("COLAB_GPU_SWITCH") == "1": return next(k for k in chain if k == cur or not gpu_cooling(k))
+    return cur
+
+
+class Kicked(BaseException):
+    """Raised on SIGUSR1 when a running background job is kicked to make room for a high-priority job."""
+
+
+def norm_prio(val):
+    return PRIO_MAP.get(str(val or "normal").strip().lower(), "normal")
+
+
+def job_priority():
+    return norm_prio(os.environ.get("COLAB_PRIORITY", "normal"))
+
+
+def job_gpu_mem():
+    try:
+        v = float(os.environ.get("COLAB_GPU_MEM", "1"))
+        return max(0.5, v)
+    except ValueError:
+        return 1.0
+
+
+def project_of(caller, explicit=None):
+    """Project key used for the half-spot cap while other projects wait. COMPUTE_PROJECT_GROUPS puts folders together."""
+    if explicit:
+        s = "".join(str(explicit).split())
+        if s: return s
+    base = (caller or "").split(":")[0].strip()
+    low = base.lower()
+    for name, prefixes in PROJECT_GROUPS:
+        if low and (low == name.lower() or low.startswith(prefixes)): return name
+    return "".join(base.split()) or "unknown"
+
+
+def kick_enabled():
+    """Whether high-priority jobs may kick running background jobs. OFF by default."""
+    v = os.environ.get("COLAB_KICK")
+    if v is not None and v.strip() != "":
+        return v.strip().lower() in ("1", "on", "true", "yes")
+    try:
+        return KICK_FILE.read_text().strip().lower() in ("1", "on", "true", "yes")
+    except OSError:
+        return False
+
+
+def t4_fallback_is_up():
+    """True when the secondary account's T4 (pool-t4) is already running (read-only check; never starts it)."""
+    if (STATE / "pool-t4.draining").exists(): return False
+    if not (STATE / "pool-t4.json").exists(): return False
+    if box_busy("pool-t4"): return True
+    try:
+        d = json.loads((STATE / "live-secondary.json").read_text())
+        if time.time() - d.get("asked", 0) < 60:
+            return "pool-t4" in d.get("live", ())
+    except Exception:
+        pass
+    return False
+
+
+NO_GPU_WAIT = int(os.environ.get("COLAB_NO_GPU_WAIT", 180))
+ASKING = False      # `up --gpu --ask`: the background process that keeps asking Colab for a GPU
+UP_ONLY = False     # manual `up --gpu`: stay on the primary account rather than falling back to the secondary account's T4
+
+
+def no_gpu_for():
+    """Seconds this account has been without a GPU while jobs wanted one (0 = one is up). Shared by all jobs, so one that comes
+    late does not wait its own 3 min. The file is refreshed by every job that looks; when nobody looked for 5 min it starts over."""
+    f = STATE / "nogpu-since"
+    if gpu_up(): f.unlink(missing_ok=True); return 0
+    now = time.time()
+    try:
+        if now - f.stat().st_mtime < 300: since = float(f.read_text()); os.utime(f); return now - since
+    except (OSError, ValueError): pass
+    put(f, str(now)); return 0
+
+
+def primary_gpu_live_cached():
+    """True when the primary account's cached live-sessions file (fresh within 30 s) shows a bigger GPU is up."""
+    try:
+        d = json.loads((STATE / "live-primary.json").read_text())
+        if time.time() - d.get("asked", 0) > 30: return False
+        want = {BOXES[k]["name"].removesuffix(SUFFIX[ACCOUNT]) + SUFFIX["primary"] for k in GPU_CHAIN}
+        return any(n in want for n in d.get("live", ()))
+    except Exception:
+        return False
+
+
+def start_asker():
+    """Keep one background `up --gpu --ask` polling the primary account for L4/H100/G4/A100 while jobs want a GPU."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / "gpu-wanted").touch()
+    env = dict(os.environ, COLAB_ACCOUNT="primary")
+    env.pop("COLAB_T4_FALLBACK_ACTIVE", None)
+    subprocess.Popen([os.path.realpath(__file__), "up", "--gpu", "--ask"], start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=open(STATE / "ask.log", "a"), stderr=subprocess.STDOUT, env=env)
+
+
+def drain_fallback_t4():
+    """A bigger GPU is up on the primary account: accept no new fallback jobs on the secondary account's T4, finish running ones, then close it."""
+    if "secondary" not in ACCOUNTS or not (STATE / "pool-t4.json").exists() and not (STATE / "pool-t4.draining").exists(): return
+    env = dict(os.environ, COLAB_ACCOUNT="secondary")
+    env.pop("COLAB_T4_FALLBACK_ACTIVE", None)
+    subprocess.Popen([os.path.realpath(__file__), "down", "--gpu", "--drain"], start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=open(STATE / "ask.log", "a"), stderr=subprocess.STDOUT, env=env)
+
+
+def bounce_to_primary_if_ready(force=False):
+    """If this process was redirected to the secondary account's T4 fallback and the primary account now has a bigger GPU (or T4 is draining), go back to the primary account."""
+    if os.environ.get("COLAB_T4_FALLBACK_ACTIVE") != "1": return
+    if not force and not ((STATE / "pool-t4.draining").exists() or primary_gpu_live_cached()): return
+    log("bigger GPU is up on the primary account; leaving the secondary account's T4 fallback and running on the primary account")
+    env = dict(os.environ); env.pop("COLAB_ACCOUNT", None); env.pop("COLAB_T4_FALLBACK_ACTIVE", None)
+    sys.stdout.flush(); sys.stderr.flush()
+    os.execve(os.path.realpath(__file__), [__file__, *sys.argv[1:]], env)
+
+
+def maybe_t4_fallback():
+    """When the primary account has no L4/H100/G4/A100 free, run this GPU job on the secondary account's T4 while the primary account keeps polling in the background
+    (only with a secondary account). COLAB_T4_FALLBACK=0 turns it off."""
+    if not (ACCOUNT == "primary" and "secondary" in ACCOUNTS and not ASKING and not UP_ONLY and not os.environ.get("COLAB_ACCOUNT")
+            and os.environ.get("COLAB_T4_FALLBACK", "1") != "0" and os.environ.get("COLAB_GPU") != "t4"):
+        return
+    if job_priority() == "background": return   # background jobs never start a GPU or asker
+    if job_gpu_mem() > (BOXES["t4"]["vram"] or 14.0): return   # won't fit on a 15 GB T4
+    if gpu_up(): return
+    if no_gpu_for() < NO_GPU_WAIT and pick_gpu() is not None: return
+    if refused_ago("t4-fallback") <= GPU_RETRY: return
+    if (STATE / "pool-t4.draining").exists(): return
+    try:
+        with open(BALANCE, "rb") as f:
+            f.seek(0, 2); f.seek(max(0, f.tell() - 6000))
+            rows = [json.loads(l) for l in f.read().decode().splitlines()[1:]]
+        cb = next((r.get("balance") for r in reversed(rows) if r.get("account") == "secondary"), None)
+        if cb is not None and cb <= 1.0: return
+    except Exception: pass
+    start_asker()
+    log("no L4/H100/G4/A100 free on the primary account; using the secondary account's T4 (pool-t4) while the primary account keeps polling")
+    sys.stdout.flush(); sys.stderr.flush()
+    os.execve(os.path.realpath(__file__), [__file__, *sys.argv[1:]],
+              dict(os.environ, COLAB_ACCOUNT="secondary", COLAB_T4_FALLBACK_ACTIVE="1"))
+
+
+def ensure_box(kind):
+    prio = job_priority(); need = job_gpu_mem()
+    if kind == "t4" and ACCOUNT == "secondary" and os.environ.get("COLAB_T4_FALLBACK_ACTIVE") == "1":
+        bounce_to_primary_if_ready()
+        if prio == "background" and BOXES["t4"]["name"] not in live_sessions():
+            bounce_to_primary_if_ready(force=True)
+    if kind == "t4" and ACCOUNT == "primary" and os.environ.get("COLAB_GPU") != "t4":
+        told = 0
+        if prio == "background" and not ASKING and not UP_ONLY:
+            # Background GPU jobs wait in gpu.line until a big-enough GPU is ALREADY running; never start one.
+            while True:
+                cur = gpu_up()
+                if cur and (BOXES[cur]["vram"] or 0) >= need:
+                    try: return start_box(cur, chain=True)
+                    except NextGpu: continue
+                if ("secondary" in ACCOUNTS and not os.environ.get("COLAB_ACCOUNT") and os.environ.get("COLAB_T4_FALLBACK", "1") != "0"
+                        and need <= (BOXES["t4"]["vram"] or 14.0) and t4_fallback_is_up()):
+                    log("background job: joining already-running secondary T4 (pool-t4)")
+                    sys.stdout.flush(); sys.stderr.flush()
+                    os.execve(os.path.realpath(__file__), [__file__, *sys.argv[1:]],
+                              dict(os.environ, COLAB_ACCOUNT="secondary", COLAB_T4_FALLBACK_ACTIVE="1"))
+                if time.time() - told > 300:
+                    why = f"a running GPU with >= {need:g} GB free" + (" (skipping T4)" if os.environ.get("COLAB_T4_FALLBACK") == "0" or need > (BOXES["t4"]["vram"] or 14.0) else "")
+                    log(f"background job: waiting for {why} (will not start a GPU)"); told = time.time()
+                time.sleep(15)
+        while True:
+            maybe_t4_fallback()
+            if ASKING and time.time() - (STATE / "gpu-wanted").stat().st_mtime > 3600: log("no job wanted a GPU for an hour; no longer asking"); sys.exit(0)
+            k = pick_gpu()
+            if k is None:
+                if time.time() - told > 300:
+                    log(f"Colab has no L4, H100, G4 or A100 free; waiting and asking again every {GPU_RETRY}s"); told = time.time()
+                time.sleep(15); continue
+            try: return start_box(k, chain=True)
+            except NextGpu: pass
+    return start_box(kind)
+
+
+def start_box(kind, chain=False):
+    global STARTING
+    b = BOXES[kind]
+    name = b["name"]
+    STATE.mkdir(parents=True, exist_ok=True)
+    # the primary account's GPUs share one start lock: the account holds one GPU, so two starts at once make Colab refuse one of them
+    lock = open(STATE / ("gpu-1.start.lock" if chain else f"{name}.start.lock"), "w")
+    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        # another job is starting or reconnecting this runtime; if that drags on, a stuck connection is likely
+        t = time.time(); told = False
+        while True:
+            try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+            except BlockingIOError: pass
+            w = time.time() - t
+            if chain and int(w) % 10 == 0: maybe_t4_fallback()
+            if w > 20 and not told: log(f"waiting for another job to start or reconnect {name}"); told = True
+            if w > 90:
+                orph = [n for n in orphan_masters() if n == name]
+                if orph: kill_master(name, "orphaned master (socket gone) while jobs waited to start")
+            time.sleep(2)
+    try:
+        # look again now that it is our turn: a GPU refused or started while we waited changes the choice (otherwise every
+        # waiting job tries the refused GPU in turn, minutes each)
+        if kind == "t4" and ACCOUNT == "secondary" and os.environ.get("COLAB_T4_FALLBACK_ACTIVE") == "1":
+            if (STATE / "pool-t4.draining").exists() or primary_gpu_live_cached():
+                fcntl.flock(lock, fcntl.LOCK_UN); bounce_to_primary_if_ready(force=True)
+        if chain and name not in live_sessions() and pick_gpu() != kind: raise NextGpu
+        f0 = state_file(name)
+        st = read_state(name)
+        if st.get("started") and time.time() - st["started"] > MAX_HOURS * 3600 and name in live_sessions():
+            # recycle at the hard cap: new jobs wait here, running ones finish, then a fresh runtime
+            log(f"{name} reached {MAX_HOURS} h; waiting for running jobs, then starting a fresh one")
+            bl = open(STATE / f"{name}.busy", "a+"); fcntl.flock(bl, fcntl.LOCK_EX)
+            stop_box(name); f0.unlink(missing_ok=True)
+            fcntl.flock(bl, fcntl.LOCK_UN); bl.close()
+        # a runtime with a working connection is up; without one, ask Colab now rather than trust an answer some seconds old
+        linked = subprocess.run(["ssh", "-F", str(SSH_CFG), "-O", "check", name], env=ENV, capture_output=True).returncode == 0
+        started_new = False
+        if name not in live_sessions(fresh=not linked):
+            if job_priority() == "background" and kind != "cpu" and kind != "cpu2":
+                # A background GPU job never starts a new runtime (even if the GPU stopped right before it got the lock).
+                if chain: raise NextGpu
+                fcntl.flock(lock, fcntl.LOCK_UN); bounce_to_primary_if_ready(force=True)
+                log(f"background job: {name} is not running; will not start a GPU"); sys.exit(3)
+            if kind in GPU_CHAIN or (kind == "t4" and ACCOUNT == "primary"):   # one GPU per account: others go first (running jobs finish)
+                for k in ("t4",) + GPU_CHAIN:
+                    if k != kind and BOXES[k]["name"] in live_sessions(): drain_and_stop(BOXES[k]["name"])
+            u = usage()
+            t4_fb = (kind == "t4" and ACCOUNT == "secondary" and os.environ.get("COLAB_T4_FALLBACK_ACTIVE") == "1")
+            if t4_fb and (u.get("balance") or 0) <= 1.0:
+                put(STATE / "t4-fallback-refused", f"{time.time():.0f} low balance\n")
+                log(f"secondary balance too low ({u.get('balance')} units) for T4 fallback")
+                fcntl.flock(lock, fcntl.LOCK_UN); bounce_to_primary_if_ready(force=True)
+            log(f"starting {name} ({b['label']}); balance {u.get('balance')} units")
+            shapes = [b["new"]] * 4 + ([[x for x in b["new"] if x != "--high-mem"]] if "--high-mem" in b["new"] else [])
+            # one request (30 s) per GPU of the chain: the CLI's own retries on a 503 took 2-5 min each, with every job waiting
+            if kind in GPU_CHAIN: shapes = [b["new"]]
+            elif t4_fb: shapes = [b["new"], b["new"]] + ([[x for x in b["new"] if x != "--high-mem"]] if "--high-mem" in b["new"] else [])
+            env = dict(ENV, COLAB_CLI_ASSIGN_RETRIES="0") if (kind in GPU_CHAIN or t4_fb) else ENV
+            for i, shape in enumerate(shapes):
+                STARTING = True
+                try: r = colab("new", "-s", name, *shape, timeout=600, env=env)
+                finally: STARTING = False
+                if r.returncode == 0 and "READY" in (r.stdout + r.stderr): break
+                if kind in GPU_CHAIN and i + 1 == len(shapes):
+                    why = "no capacity (503)" if "503" in (r.stdout + r.stderr) else (r.stdout + r.stderr).strip()[-200:]
+                    put(STATE / f"{kind}-refused", f"{time.time():.0f} {why}\n")
+                    log(f"Colab refused the {b['label']} ({why}); trying the next one")
+                    raise NextGpu
+                why = "no capacity (503)" if "503" in (r.stdout + r.stderr) else (r.stdout + r.stderr).strip()[-200:]
+                if i + 1 < len(shapes):
+                    nxt = shapes[i + 1]
+                    log(f"Colab refused ({why}); retrying in 30s" + ("" if nxt == shape else " with the standard (not high-RAM) shape"))
+                    time.sleep(30)
+            else:
+                if t4_fb:
+                    why = "no capacity (503)" if "503" in (r.stdout + r.stderr) else (r.stdout + r.stderr).strip()[-200:]
+                    put(STATE / "t4-fallback-refused", f"{time.time():.0f} {why}\n")
+                    log(f"secondary T4 fallback refused ({why})")
+                    fcntl.flock(lock, fcntl.LOCK_UN); bounce_to_primary_if_ready(force=True)
+                log("could not start the runtime:\n" + (r.stdout + r.stderr)[-1500:]); sys.exit(3)
+            forget_sessions(); touch(name, started=time.time())
+            kill_master(name)
+            started_new = True
+        ensure_master(name)
+        t = time.time()
+        r = ssh(name, BOOTSTRAP, timeout=900, capture_output=True, text=True)
+        if r.returncode != 0:
+            log("setup on the runtime failed:\n" + (r.stdout + r.stderr)[-1500:]); sys.exit(3)
+        log(f"{name} {r.stdout.strip()} ({time.time() - t:.0f}s)")
+        touch(name)
+        if ACCOUNT == "primary" and kind in GPU_CHAIN and (started_new or (STATE / "pool-t4.json").exists()):
+            if started_new: live_sessions(fresh=True)
+            drain_fallback_t4()
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+    return name
+
+
+def abspath(p, cwd):
+    p = os.path.expanduser(p)
+    return os.path.normpath(p if os.path.isabs(p) else os.path.join(cwd, p))
+
+
+def sync_in(name, paths):
+    if not paths: return 0.0
+    locks = upload_locks(name, paths)
+    try: return sync_in_now(name, paths)
+    finally:
+        for f in locks: f.close()
+
+
+BIG_INPUT = 20 << 20
+
+
+def upload_locks(name, paths):
+    """Two jobs starting together with the same big input: the second waits, then finds it there. One lock per big path, always in the
+    same order. Small inputs don't wait for anything."""
+    def size(p):
+        if not os.path.isdir(p): return os.path.getsize(p) if os.path.exists(p) else 0
+        n = 0
+        for at, _, files in os.walk(p):
+            for f in files:
+                try: n += os.lstat(os.path.join(at, f)).st_size
+                except OSError: pass
+            if n > BIG_INPUT: break
+        return n
+    out = []
+    for p in sorted({os.path.realpath(p) for p in paths}):
+        if size(p) <= BIG_INPUT: continue
+        f = open(STATE / f"{name}.upload-{hashlib.sha1(p.encode()).hexdigest()[:12]}", "w")
+        try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log(f"another job is uploading {os.path.basename(p)} to {name}; waiting instead of sending it twice")
+            fcntl.flock(f, fcntl.LOCK_EX)
+        out.append(f)
+    return out
+
+
+def sync_in_now(name, paths):
+    t = time.time()
+    rel = []
+    for p in paths:
+        if not os.path.exists(p):
+            log(f"input missing: {p}"); sys.exit(2)
+        rel.append(p)
+    argv = ["rsync", "-a", "--relative", "--partial", "--modify-window=1"] + [f"--exclude={e}" for e in EXCLUDES] + rel + \
+           ["-e", f"ssh -F {SSH_CFG}", f"{name}:/"]
+    r = net(name, argv, what="upload", capture_output=True, text=True)
+    if r.returncode != 0:
+        log("upload failed:\n" + r.stderr[-1500:]); sys.exit(4)
+    return time.time() - t
+
+
+# Never uploaded by --git, whatever git tracks: env files, keys, credentials, local agent settings.
+SECRET_PATTERNS = [".env", ".env.*", "*.env", ".envrc", "*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.keystore", "*.jks",
+                   "*credentials*.json", "*secret*.json", "service-account*.json", ".npmrc", ".netrc", ".git-credentials",
+                   ".claude/settings.local.json", "id_rsa*", "id_ed25519*"]
+
+
+# Folders at the top of a repo whose files stay home even when git tracks them. Add yours with COMPUTE_PRIVATE_DIRS=name1,name2.
+PRIVATE_DIRS = {"private", "personal", "finance", "health"} | {d.strip().lower() for d in os.environ.get("COMPUTE_PRIVATE_DIRS", "").split(",") if d.strip()}
+SECRET_DIRS = {"secrets", ".secrets", "credentials", ".credentials"}
+
+
+def is_secret(f):
+    import fnmatch
+    parts = f.replace("\\", "/").strip("/").split("/")
+    base = parts[-1]
+    if len(parts) > 1 and parts[0].lower() in PRIVATE_DIRS: return True
+    if base.endswith(".json") and any(d in SECRET_DIRS for d in parts[:-1]):
+        return True
+    norm = "/".join(parts)
+    return any((fnmatch.fnmatch(norm, pat) or fnmatch.fnmatch(norm, f"*/{pat}")) if "/" in pat else fnmatch.fnmatch(base, pat) for pat in SECRET_PATTERNS)
+
+
+def repo_tree_hash(root):
+    """Fast content hash of everything git_sync uploads for root (HEAD + base + merge-base + dirty/untracked non-secret
+    files). Two jobs with the same hash need zero upload and share the remote folder in parallel under a shared lock."""
+    import hashlib
+    g = lambda *args: subprocess.run(["git", "-C", root, *args], capture_output=True)
+    h = hashlib.sha1()
+    head = g("rev-parse", "HEAD").stdout.strip()
+    h.update(b"HEAD:" + head + b"\n")
+    base = next((b for b in ("main", "master") if g("rev-parse", "--verify", "-q", b).returncode == 0), None)
+    if not base:
+        sym = g("symbolic-ref", "--short", "refs/remotes/origin/HEAD").stdout.decode(errors="replace").strip()
+        if sym.startswith("origin/") and g("rev-parse", "--verify", "-q", sym[7:]).returncode == 0:
+            base = sym[7:]
+    h.update(f"BASE:{base or ''}\n".encode())
+    if base:
+        mb = g("merge-base", base, "HEAD").stdout.strip()
+        h.update(b"MB:" + mb + b"\n")
+    st = g("status", "--porcelain=v1", "-z", "-uall").stdout
+    parts = st.split(b"\0")
+    i = 0
+    while i < len(parts):
+        entry = parts[i]; i += 1
+        if len(entry) < 4:
+            continue
+        code = entry[:2]
+        rel = entry[3:].decode(errors="replace")
+        if code[:1] in (b"R", b"C") or code[1:2] in (b"R", b"C"):
+            if i < len(parts):
+                i += 1
+        if not rel or rel.startswith(".repos/"):
+            continue
+        full = os.path.join(root, rel)
+        if os.path.basename(rel) == ".npmrc":
+            try:
+                if re.search(r"(?i)(auth|token|password|_key|//.*:)", open(full, errors="replace").read()):
+                    continue
+            except OSError:
+                pass
+        elif is_secret(rel):
+            continue
+        h.update(code + b" " + rel.encode() + b"\0")
+        if os.path.isfile(full):
+            fh = hashlib.sha1()
+            try:
+                with open(full, "rb") as fp:
+                    while chunk := fp.read(65536):
+                        fh.update(chunk)
+                h.update(fh.digest() + b"\n")
+            except OSError:
+                h.update(b"ERR\n")
+        else:
+            h.update(b"GONE\n")
+    return h.hexdigest()[:20]
+
+
+def git_sync(name, root, tree_hash=None):
+    """Upload a repo's git-tracked and untracked-not-ignored files (minus SECRET_PATTERNS) to the same path. No history
+    goes up. The remote gets a fresh repo with two commits: the merge-base with main (or master) on that branch, and the
+    current tree on top, so "what changed since main" is the same there as here. Returns seconds."""
+    t = time.time()
+    g = lambda *args, **kw: subprocess.run(["git", "-C", root, *args], capture_output=True, **kw)
+    files = g("ls-files", "-z", "--cached", "--others", "--exclude-standard", text=True, check=True).stdout.split("\0")
+    keep, dropped = [], []
+    for f in files:
+        if not f or f.startswith(".repos/") or not os.path.isfile(os.path.join(root, f)): continue
+        if os.path.basename(f) == ".npmrc" and not re.search(r"(?i)(auth|token|password|_key|//.*:)", open(os.path.join(root, f), errors="replace").read()):
+            keep.append(f); continue  # install settings only (no registry login): needed for the same node_modules layout
+        (dropped if is_secret(f) else keep).append(f)
+    # the base: merge-base with main/master (or origin/HEAD), and base copies of every file that differs from it
+    base = next((b for b in ("main", "master") if g("rev-parse", "--verify", "-q", b).returncode == 0), None)
+    if not base:
+        sym = g("symbolic-ref", "--short", "refs/remotes/origin/HEAD", text=True).stdout.strip()
+        if sym.startswith("origin/") and g("rev-parse", "--verify", "-q", sym[7:]).returncode == 0:
+            base = sym[7:]
+    work = STATE / f"git-{os.getpid()}"; subprocess.run(["rm", "-rf", str(work)]); (work / "base").mkdir(parents=True); (work / "head").mkdir(parents=True)
+    changes = []
+    tracked = set(g("ls-files", "-z", text=True).stdout.split("\0"))
+    untracked = [f for f in keep if f not in tracked]
+    if base:
+        mb = g("merge-base", base, "HEAD", text=True).stdout.strip()
+        if mb:
+            out = g("diff", "--no-renames", "--name-status", "-z", mb, text=True).stdout.split("\0")
+            for st, f in zip(out[0::2], out[1::2]):
+                if not f or is_secret(f): continue
+                st = st[:1]
+                if st in "MDT":
+                    blob = g("show", f"{mb}:{f}").stdout
+                    (work / "base" / f).parent.mkdir(parents=True, exist_ok=True); (work / "base" / f).write_bytes(blob)
+                changes.append(("M" if st == "T" else st, f))
+            changes += [("A", f) for f in untracked]
+    # Preserve local uncommitted + untracked edits on top of remote HEAD so `git diff HEAD` and
+    # `scripts/check-changed.ts HEAD` see the exact same changes on Colab as locally.
+    dirty = []
+    if g("rev-parse", "--verify", "-q", "HEAD").returncode == 0:
+        dout = g("diff", "--no-renames", "--name-status", "-z", "HEAD", text=True).stdout.split("\0")
+        for st, f in zip(dout[0::2], dout[1::2]):
+            if not f or is_secret(f): continue
+            st = st[:1]
+            if st in "MDT":
+                blob = g("show", f"HEAD:{f}").stdout
+                (work / "head" / f).parent.mkdir(parents=True, exist_ok=True); (work / "head" / f).write_bytes(blob)
+            dirty.append(("M" if st == "T" else st, f))
+    dirty += [("A", f) for f in untracked]
+    (work / "files.txt").write_text("\n".join(keep) + "\n")
+    (work / "changes.txt").write_text("".join(f"{st}\t{f}\n" for st, f in changes))
+    (work / "dirty.txt").write_text("".join(f"{st}\t{f}\n" for st, f in dirty))
+    net(name, ["ssh", "-F", str(SSH_CFG), name, f"mkdir -p {shlex.quote(root)} {shlex.quote(str(work))}"], what="mkdir", capture_output=True)
+    r = net(name, ["rsync", "-az", "--files-from", str(work / "files.txt"), f"{root}/", "-e", f"ssh -F {SSH_CFG}", f"{name}:{root}/"],
+            what="repo upload", capture_output=True, text=True)
+    if r.returncode not in (0, 23): log("repo upload failed: " + r.stderr[-800:]); sys.exit(4)
+    r = net(name, ["rsync", "-a", f"{work}/", "-e", f"ssh -F {SSH_CFG}", f"{name}:{work}/"], what="repo upload", capture_output=True, text=True)
+    script = f"""set -e
+R={shlex.quote(root)}
+if [ "$(id -u)" -eq 0 ]; then
+  flock /tmp/colab-git-safe.lock bash -c 'git config --system --get-all safe.directory 2>/dev/null | grep -Fqx -- "$1" || git config --system --add safe.directory "$1"' _ "$R"
+elif [ -n "${{GIT_CONFIG_GLOBAL:-}}" ]; then
+  git config --global --get-all safe.directory 2>/dev/null | grep -Fqx -- "$R" || git config --global --add safe.directory "$R"
+fi
+cd "$R"; W={shlex.quote(str(work))}
+# files that were uploaded last time and are gone now (deleted or renamed here)
+[ -f .git/colab-files.txt ] && comm -23 <(sort .git/colab-files.txt) <(sort $W/files.txt) | while IFS= read -r f; do rm -f -- "$f"; done
+rm -rf .git; git init -q -b {base or 'main'}; mkdir -p $W/cur $W/dirtycur
+while IFS=$'\t' read -r st f; do
+  [ -e "$f" ] && mkdir -p "$W/cur/$(dirname "$f")" && cp -p -- "$f" "$W/cur/$f"
+  if [ "$st" = A ]; then rm -f -- "$f"; else mkdir -p "$(dirname "$f")"; cp -- "$W/base/$f" "$f"; fi
+done < $W/changes.txt
+git add -A >/dev/null; git -c user.email=colab@local -c user.name=colab commit -qm base --allow-empty
+git checkout -q -b colab-work
+while IFS=$'\t' read -r st f; do
+  if [ "$st" = D ]; then rm -f -- "$f"; else mkdir -p "$(dirname "$f")"; cp -p -- "$W/cur/$f" "$f"; fi
+done < $W/changes.txt
+# Stage exact local HEAD (without uncommitted/untracked edits) for the second commit.
+while IFS=$'\t' read -r st f; do
+  [ -e "$f" ] && mkdir -p "$W/dirtycur/$(dirname "$f")" && cp -p -- "$f" "$W/dirtycur/$f"
+  if [ "$st" = A ]; then rm -f -- "$f"; else mkdir -p "$(dirname "$f")"; cp -- "$W/head/$f" "$f"; fi
+done < $W/dirty.txt
+git add -A >/dev/null; git -c user.email=colab@local -c user.name=colab commit -qm current --allow-empty
+# Restore local uncommitted + untracked edits in the working tree so `git diff HEAD` matches local.
+while IFS=$'\t' read -r st f; do
+  if [ "$st" = D ]; then rm -f -- "$f"; elif [ -e "$W/dirtycur/$f" ]; then mkdir -p "$(dirname "$f")"; cp -p -- "$W/dirtycur/$f" "$f"; fi
+done < $W/dirty.txt
+git update-ref refs/remotes/origin/{base or 'main'} {base or 'main'}
+cp $W/files.txt .git/colab-files.txt
+printf '%s\n' {shlex.quote(tree_hash or '')} > .git/colab-tree-hash
+rm -rf $W
+"""
+    r = ssh(name, f"bash -c {shlex.quote(script)}", what="repo commit", capture_output=True, text=True)
+    subprocess.run(["rm", "-rf", str(work)])
+    if r.returncode != 0:
+        err = (r.stderr or r.stdout or "").strip()
+        log("repo commit failed on the runtime: " + err[-600:]); sys.exit(4)
+    log(f"repo {root}: {len(keep)} files uploaded in {time.time() - t:.0f}s, {len(changes)} changed since {base or 'nothing'}"
+        + (f"; left out {len(dropped)} secret-looking file(s): {', '.join(dropped[:6])}" if dropped else ""))
+    return time.time() - t
+
+
+def acquire_repo_lock(name, root, exclusive=False):
+    """Coordinate repo uploads on runtime `name` using a reader-writer lock + tree hash:
+    - Identical tree + non-exclusive job: take LOCK_SH, skip upload (0 s), run in parallel across lanes.
+    - Changed tree: take LOCK_EX (waiting for readers on the old tree), sync once, then downgrade LOCK_EX -> LOCK_SH.
+    - Exclusive job (--sync-outputs build): hold LOCK_EX for the whole run (still skips upload when tree matches)."""
+    import hashlib
+    want = repo_tree_hash(root)
+    lf = STATE / f"repo-{name}-{hashlib.sha1(root.encode()).hexdigest()[:10]}.lock"
+    rl = open(lf, "a+")
+    def remote_hash():
+        r = ssh(name, f"cat {shlex.quote(root)}/.git/colab-tree-hash 2>/dev/null || true", what="repo hash", capture_output=True, text=True)
+        return (r.stdout or "").strip() if r.returncode == 0 else ""
+    if not exclusive:
+        try: fcntl.flock(rl, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log(f"another colab job is updating {root} on {name}; waiting for it")
+            fcntl.flock(rl, fcntl.LOCK_SH)
+        if want and remote_hash() == want:
+            log(f"repo {root}: unchanged on {name}, skipping upload (running in parallel)")
+            return rl
+        fcntl.flock(rl, fcntl.LOCK_UN)
+    try: fcntl.flock(rl, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        log(f"another colab job from {root} is running on {name}; waiting to sync changes")
+        fcntl.flock(rl, fcntl.LOCK_EX)
+    if not want or remote_hash() != want:
+        git_sync(name, root, tree_hash=want)
+    else:
+        log(f"repo {root}: already up to date on {name}, skipping upload")
+    if not exclusive:
+        fcntl.flock(rl, fcntl.LOCK_SH)   # atomic downgrade: lets parallel jobs on the new tree join right away
+    return rl
+
+
+def sync_out(name, dirs):
+    t = time.time()
+    for d in dirs:
+        os.makedirs(d, exist_ok=True)
+        r = net(name, ["rsync", "-a", "-e", f"ssh -F {SSH_CFG}", f"{name}:{d}/", f"{d}/"], what="download",
+                           capture_output=True, text=True)
+        if r.returncode not in (0, 23):
+            log(f"download of {d} failed: {r.stderr[-800:]}")
+    return time.time() - t
+
+
+def save_partial(name, dirs, mark):
+    """A job ran out of time: bring what it wrote since it started into DIR.partial, beside the output folder and never into it."""
+    t = time.time()
+    for d in dirs:
+        new = ssh(name, f"cd {shlex.quote(d)} 2>/dev/null && find . -type f -cnewer {shlex.quote(mark)} -print0", what="list finished files", capture_output=True).stdout
+        if not new: log(f"out of time; nothing new in {d}"); continue
+        os.makedirs(f"{d}.partial", exist_ok=True)
+        r = net(name, ["rsync", "-a", "--from0", "--files-from=-", "-e", f"ssh -F {SSH_CFG}", f"{name}:{d}/", f"{d}.partial/"], what="download",
+                capture_output=True, input=new)
+        if r.returncode not in (0, 23): log(f"download into {d}.partial failed: {(r.stderr or b'')[-400:]}")
+        else: log(f"out of time; {new.count(bytes(1))} finished files are in {d}.partial (the newest may be cut short)")
+    return time.time() - t
+
+
+def detect_node_version(root):
+    """Node version for a repo on Colab: honors package.json engines.node / .nvmrc if major differs from default node."""
+    cur = subprocess.run(["node", "-v"], capture_output=True, text=True).stdout.strip() if shutil.which("node") else ""
+    want = None
+    pkg = Path(root) / "package.json"
+    if pkg.exists():
+        try:
+            eng = str((json.loads(pkg.read_text()).get("engines") or {}).get("node") or "")
+            m = re.search(r"(\d+\.\d+\.\d+|\d+)", eng)
+            if m: want = m.group(1)
+        except Exception:
+            pass
+    if not want:
+        for fn in (".nvmrc", ".node-version"):
+            p = Path(root) / fn
+            if p.exists():
+                m = re.search(r"(\d+\.\d+\.\d+|\d+)", p.read_text().strip())
+                if m: want = m.group(1); break
+    if not want:
+        return cur
+    want_major = want.split(".")[0]
+    cur_major = cur.lstrip("v").split(".")[0] if cur else ""
+    if want_major == cur_major and cur:
+        return cur
+    nvm_dir = HOME / ".nvm/versions/node"
+    if nvm_dir.is_dir():
+        matches = sorted(
+            [p.name for p in nvm_dir.iterdir() if p.is_dir() and p.name.startswith(f"v{want_major}.")],
+            key=lambda s: [int(x) for x in s.lstrip("v").split(".") if x.isdigit()],
+            reverse=True,
+        )
+        if matches:
+            return matches[0]
+    return f"v{want}" if "." in want else cur
+
+
+BALANCE = HISTORY.parent / "balance.jsonl"
+
+
+def box_of(name):
+    return next(b for b in BOXES.values() if b["name"] == name)
+
+
+def box_spec(name):
+    """Box config for any runtime name, whichever account is active (e.g. pool-t4 while ACCOUNT == 'primary')."""
+    base = name[:-2] if name.endswith("-1") else name
+    return next((b for b in BOXES.values() if b["name"].removesuffix(SUFFIX[ACCOUNT]) == base), None)
+
+
+GIVE_UP_WAIT, GIVE_UP_RUN, GIVE_UP_IDLE = map(int, os.environ.get("COLAB_GIVE_UP", "180,600,150").split(","))   # with COLAB_FALLBACK_RC: seconds to wait for a turn, to run, and with no CPU used
+STARTING = False      # this process is creating a runtime right now (stopping halfway could leave one behind)
+JOB_STARTED = False   # the job's command has started on the runtime (exits after that are the job's own)
+# One line for all GPU jobs. A job gets its ticket (the time it asked) when
+# it first wants a GPU and keeps it whichever GPU it ends up on, also when it re-runs itself on the other account: exec keeps the pid.
+# gpu.line lists every GPU job without a lane, one "pid asked box caller prio proj vram" each (cols 0..3 kept compatible with old readers),
+# box "-" while no GPU is up for it. The per-runtime .queue files stay strictly "pid asked" (2 cols, which the dashboard reads), sorted
+# by (priority, asked); extra per-job scheduling metadata (priority, project, GPU memory) lives in queue.meta.json.
+LINE_GRACE = 30     # a job at the front lets earlier jobs that are still on their way to a GPU that just came up go first, this long at most
+LINE_FRESH = 240    # "just came up": seconds since the runtime was created (its setup takes about a minute of that)
+HAD_LANE = False
+
+
+def edit_list(path, fn):
+    """Read, change and rewrite a list of waiting jobs under its lock. Jobs whose process is gone are dropped."""
+    with open(path, "a+") as h:
+        fcntl.flock(h, fcntl.LOCK_EX); h.seek(0)
+        q = [l.split() for l in h.read().splitlines() if l.strip()]
+        q = [e for e in q if os.path.exists(f"/proc/{e[0]}")]
+        out = fn(q); h.seek(0); h.truncate(); h.write("".join(" ".join(e) + "\n" for e in q)); return out
+
+
+def edit_meta(fn):
+    """Read, change and rewrite waiting-job metadata (queue.meta.json) under its lock; dead PIDs are pruned."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    f = STATE / "queue.meta.json"
+    with open(STATE / "queue.meta.lock", "a+") as h:
+        fcntl.flock(h, fcntl.LOCK_EX)
+        try: d = json.loads(f.read_text()) if f.exists() else {}
+        except (OSError, ValueError): d = {}
+        d = {p: v for p, v in d.items() if os.path.exists(f"/proc/{p}")}
+        out = fn(d)
+        put(f, json.dumps(d))
+        return out
+
+
+def read_meta():
+    try: d = json.loads((STATE / "queue.meta.json").read_text())
+    except (OSError, ValueError): return {}
+    return {p: v for p, v in d.items() if os.path.exists(f"/proc/{p}")}
+
+
+def ticket():
+    """When this job asked for a GPU. In the environment with its pid, so a re-run keeps it and a child process does not."""
+    pid, _, asked = os.environ.get("COLAB_TICKET", "").partition(":")
+    if pid != str(os.getpid()):
+        asked = f"{time.time():.3f}"; os.environ["COLAB_TICKET"] = f"{os.getpid()}:{asked}"
+    return asked
+
+
+def line_key(e):
+    prio = e[4] if len(e) > 4 else "normal"
+    return (PRIO_RANK.get(prio, 1), float(e[1]))
+
+
+def in_line(box, caller="?", proj=None, prio=None, vram=None):
+    """Put this job in the GPU line, or change where it waits. box None: it no longer waits."""
+    me = str(os.getpid()); STATE.mkdir(parents=True, exist_ok=True)
+    def fn(q):
+        old = next((e for e in q if e[0] == me), None)
+        q[:] = [e for e in q if e[0] != me]
+        if box:
+            c = old[3] if (old and len(old) > 3 and caller == "?") else ("".join(caller.split()) or (old[3] if old and len(old) > 3 else "?"))
+            pr = norm_prio(prio if prio is not None else (old[4] if old and len(old) > 4 else job_priority()))
+            pj = proj if proj is not None else (old[5] if old and len(old) > 5 else project_of(c, os.environ.get("COLAB_PROJECT")))
+            vr = vram if vram is not None else (float(old[6]) if old and len(old) > 6 else job_gpu_mem())
+            q.append([me, ticket(), box, c, pr, pj, f"{vr:g}"])
+        q.sort(key=line_key)
+    edit_list(STATE / "gpu.line", fn)
+
+
+def earlier_on_the_way(name, asked, my_prio="normal", box_vram=None):
+    """Jobs ahead of this one in (priority, asked) order that are not on this runtime yet, while it is new."""
+    if time.time() - read_state(name).get("started", 0) > LINE_FRESH: return 0
+    come = ("-",) if name == "pool-t4" else ("-", "pool-t4")
+    my_key = (PRIO_RANK.get(my_prio, 1), float(asked))
+    def count(q):
+        n = 0
+        for e in q:
+            if len(e) <= 2 or e[2] not in come: continue
+            if box_vram is not None and len(e) > 6:
+                try:
+                    if float(e[6]) > box_vram: continue
+                except ValueError: pass
+            if line_key(e) < my_key: n += 1
+        return n
+    return edit_list(STATE / "gpu.line", count)
+
+
+def running_lanes(name):
+    """Live jobs holding a lane on this runtime. Backward-compatible with old 2-token lane files."""
+    spec = box_spec(name)
+    cap_scan = (spec["lanes"] if spec else 8) + 4
+    out = []
+    for i in range(cap_scan):
+        p = STATE / f"{name}.lane.{i}"
+        if not p.exists(): continue
+        with open(p) as h:
+            try:
+                fcntl.flock(h, fcntl.LOCK_SH | fcntl.LOCK_NB); fcntl.flock(h, fcntl.LOCK_UN)
+                continue
+            except BlockingIOError:
+                w = h.read().split()
+                caller = w[0] if len(w) > 0 else "?"
+                since = w[1] if len(w) > 1 else "?"
+                pid = int(w[2]) if len(w) > 2 and w[2].isdigit() else None
+                prio = norm_prio(w[3]) if len(w) > 3 else "normal"
+                proj = w[4] if len(w) > 4 else project_of(caller)
+                try: vram = float(w[5]) if len(w) > 5 else 1.0
+                except ValueError: vram = 1.0
+                try: mtime = p.stat().st_mtime
+                except OSError: mtime = 0.0
+                out.append(dict(lane=i, caller=caller, since=since, pid=pid, prio=prio, proj=proj, vram=vram, mtime=mtime))
+    return out
+
+
+def pick_next(entries, running, max_lanes, box_vram):
+    """Choose which waiting job may take the next free lane on a runtime.
+    Rules:
+      1. Priority: high (0) > normal (1) > background (2), oldest ticket first within each level.
+      2. Half cap per project while another project (with same/higher priority and below cap) waits:
+         one project holds at most max(1, max_lanes // 2) spots while another project is waiting.
+         When no other project waits, a project may use all spots.
+      3. GPU memory sizing (when box_vram is set): a job only starts if used_vram + job.vram <= box_vram.
+         To prevent starving large-VRAM jobs, later jobs cannot grab VRAM reserved for an earlier eligible job.
+    Returns chosen pid (str) or None if no waiting job fits right now.
+    """
+    if not entries or len(running) >= max_lanes: return None
+    ordered = sorted(entries, key=lambda e: (PRIO_RANK.get(e["prio"], 1), e["asked"]))
+    cap = max(1, max_lanes // 2)
+    proj_counts = Counter(r["proj"] for r in running)
+    used_vram = sum(r["vram"] for r in running) if box_vram is not None else 0.0
+    fit_box = [e for e in ordered if box_vram is None or e["vram"] <= box_vram]
+    if not fit_box: return None
+
+    def is_capped(e):
+        if proj_counts[e["proj"]] < cap: return False
+        e_rank = PRIO_RANK.get(e["prio"], 1)
+        return any(o["proj"] != e["proj"] and proj_counts[o["proj"]] < cap and PRIO_RANK.get(o["prio"], 1) <= e_rank for o in fit_box)
+
+    candidates = [e for e in fit_box if not is_capped(e)]
+    if not candidates: candidates = fit_box
+    if box_vram is None:
+        return candidates[0]["pid"]
+
+    reserved = 0.0
+    for e in candidates:
+        if used_vram + reserved + e["vram"] <= box_vram + 1e-6:
+            return e["pid"]
+        reserved += e["vram"]
+    return None
+
+
+def maybe_kick(name, running, kicked_at):
+    """When kicking is enabled (OFF by default), a waiting high-priority job may kick the newest running background job."""
+    if not kick_enabled(): return False
+    now = time.time()
+    victims = [r for r in running if r["prio"] == "background" and r["pid"]
+               and os.path.exists(f"/proc/{r['pid']}") and now - kicked_at.get(r["pid"], 0) > 15]
+    if not victims: return False
+    target = max(victims, key=lambda r: r["mtime"])
+    try:
+        os.kill(target["pid"], signal.SIGUSR1)
+        kicked_at[target["pid"]] = now
+        log(f"kicked background job {target['caller']} (pid {target['pid']}) on {name} to make room for this high-priority job")
+        return True
+    except OSError:
+        return False
+
+
+def take_lane(name, caller, proj=None, prio=None, vram=None):
+    """Shared queue with priorities, half-spot project cap while others wait, GPU memory sizing, and optional kicking.
+    <box>.queue stays strictly 'pid asked' (2 columns) for the dashboard; extra fields live in queue.meta.json."""
+    global HAD_LANE
+    b = box_of(name); said = False; t = time.time(); gpu = not name.startswith("pool-cpu")
+    my_prio = norm_prio(prio if prio is not None else job_priority())
+    my_proj = project_of(caller, proj if proj is not None else os.environ.get("COLAB_PROJECT"))
+    my_vram = (float(vram) if vram is not None else job_gpu_mem()) if gpu else 0.0
+    my_asked = ticket() if gpu else format(t, ".3f")
+    me_pid = str(os.getpid())
+    me = f"{me_pid} {my_asked}"
+    max_lanes = int(os.environ.get("COLAB_LANES", b["lanes"]))
+    box_vram = b.get("vram") if gpu else None
+    clean_caller = "".join(caller.split()) or "?"
+    qf = STATE / f"{name}.queue"
+    sf = STATE / f"{name}.sched.lock"
+    kick_wait = float(os.environ.get("COLAB_KICK_WAIT", "5"))
+    kicked_at = {}
+
+    edit_meta(lambda d: d.__setitem__(me_pid, dict(asked=float(my_asked), caller=clean_caller, proj=my_proj, prio=my_prio, vram=my_vram)))
+
+    def entry_key(e, meta):
+        m = meta.get(e[0]) or {}
+        return (PRIO_RANK.get(m.get("prio", "normal"), 1), float(e[1]))
+
+    def sync_queue(add=False, remove=False):
+        meta = read_meta()
+        def fn(q):
+            q[:] = [e for e in q if e[0] != me_pid] if (add or remove) else q
+            if add: q.append([me_pid, my_asked])
+            q.sort(key=lambda e: entry_key(e, meta))
+            return [list(e) for e in q]
+        return edit_list(qf, fn)
+
+    sync_queue(add=True)
+    first = gpu and not HAD_LANE   # later lanes of a job that already ran (a repeated half) are not in the line
+    if first: in_line(name, clean_caller, proj=my_proj, prio=my_prio, vram=my_vram)
+    try:
+        while True:
+            if first and os.environ.get("COLAB_T4_FALLBACK_ACTIVE") == "1" and ((STATE / "pool-t4.draining").exists() or primary_gpu_live_cached()):
+                sync_queue(remove=True)
+                in_line("-", clean_caller, proj=my_proj, prio=my_prio, vram=my_vram); bounce_to_primary_if_ready(force=True)
+            with open(sf, "a+") as sl:
+                fcntl.flock(sl, fcntl.LOCK_EX)
+                # looked at before the queue: a job on its way joins the queue first and only then stops being on its way
+                early = first and time.time() - t < LINE_GRACE and earlier_on_the_way(name, my_asked, my_prio, box_vram)
+                q = sync_queue()
+                meta = read_meta()
+                entries = []
+                for e in q:
+                    m = meta.get(e[0])
+                    if m:
+                        entries.append(dict(pid=e[0], asked=float(e[1]), prio=norm_prio(m.get("prio")),
+                                            proj=m.get("proj") or f"pid-{e[0]}", vram=float(m.get("vram", 1.0 if gpu else 0.0))))
+                    else:
+                        # Old colab-run process without metadata: normal priority, distinct project, 1 GB GPU memory
+                        entries.append(dict(pid=e[0], asked=float(e[1]), prio="normal", proj=f"pid-{e[0]}", vram=1.0 if gpu else 0.0))
+                running = running_lanes(name)
+                chosen = pick_next(entries, running, max_lanes, box_vram)
+                if chosen == me_pid and not early:
+                    for i in range(max_lanes):
+                        f = open(STATE / f"{name}.lane.{i}", "a+")
+                        try:
+                            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            f.truncate(0)
+                            f.write(f"{clean_caller} {datetime.now():%H:%M:%S} {me_pid} {my_prio} {my_proj} {my_vram:g}\n")
+                            f.flush()
+                            if first: in_line(None)
+                            if gpu: HAD_LANE = True
+                            if said: log(f"got lane {i + 1} after {time.time() - t:.0f}s in the queue")
+                            return f
+                        except BlockingIOError:
+                            f.close()
+                elif my_prio == "high" and time.time() - t >= kick_wait:
+                    maybe_kick(name, running, kicked_at)
+            if not said:
+                pos = next((k for k, e in enumerate(q) if e[0] == me_pid), 0)
+                extra = f", {my_prio}" + (f", {my_vram:g} GB GPU mem" if gpu and my_vram > 1 else "")
+                log(f"waiting on {name} (position {pos + 1}{extra})"); said = True
+            time.sleep(1)
+    finally:
+        sync_queue(remove=True)
+        edit_meta(lambda d: d.pop(me_pid, None))
+
+
+def lanes_busy(name):
+    return len(running_lanes(name))
+
+
+def caller_of(path):
+    """Who to bill: the worktree / project folder name (first folder under worktrees/ or scratch/), else the folder."""
+    parts = Path(path).parts
+    for anchor in ("worktrees", "scratch", "projects"):
+        if anchor in parts and parts.index(anchor) + 1 < len(parts):
+            return parts[parts.index(anchor) + 1]
+    return Path(path).name or "home"
+
+
+def share_units(name, secs, busy_start, busy_end):
+    """This job's share of the runtime: rate x time / how many lanes were busy (average of start and end)."""
+    return box_of(name)["rate"] * secs / 3600 / max(1.0, (busy_start + busy_end) / 2)
+
+
+def record(entry):
+    HISTORY.parent.mkdir(parents=True, exist_ok=True)
+    with open(HISTORY, "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def requeue_after_kick(name):
+    """Re-exec this process back into the queue after a background job was kicked by a high-priority job."""
+    log(f"kicked on {name} by a high-priority job; re-entering the line")
+    env = dict(os.environ)
+    env.pop("COLAB_RETRY", None)
+    if env.pop("COLAB_T4_FALLBACK_ACTIVE", None): env.pop("COLAB_ACCOUNT", None)
+    sys.stdout.flush(); sys.stderr.flush()
+    os.execve(os.path.realpath(__file__), [__file__, *sys.argv[1:]], env)
+
+
+def cpu_starting(kind):
+    """True when another job holds this CPU box's start/reconnect lock."""
+    p = STATE / f"{BOXES[kind]['name']}.start.lock"
+    if not p.exists():
+        return False
+    try:
+        with open(p, "a+") as h:
+            fcntl.flock(h, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(h, fcntl.LOCK_UN)
+            return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+
+
+def cpu_warm(kind):
+    """True when this CPU box has a live SSH control socket and is not mid-start/reconnect."""
+    n = BOXES[kind]["name"]
+    return (STATE / f"cm-{n}").exists() and not cpu_starting(kind)
+
+
+def choose_cpu(has_profile=False):
+    """Pick cpu vs cpu2 for a non-GPU job:
+    - Honor COLAB_CPU_BOX when set by computed, unless that box is stuck starting while the other is warm.
+    - Prefer an already-warm, unlocked CPU box over waiting on a cold/starting one unless the warm box is saturated (>=2 jobs).
+    - If both are warm, balance across both immediately (16 cores instead of pegging 8)."""
+    if has_profile or ACCOUNT != "primary":
+        return "cpu"
+    hint = os.environ.get("COLAB_CPU_BOX", "").strip()
+    if hint:
+        hint_kind = next((k for k in ("cpu", "cpu2") if BOXES[k]["name"] == hint or k == hint), None)
+        if hint_kind:
+            other = "cpu2" if hint_kind == "cpu" else "cpu"
+            if not (cpu_starting(hint_kind) and cpu_warm(other)):
+                return hint_kind
+    w1, w2 = cpu_warm("cpu"), cpu_warm("cpu2")
+    s1, s2 = cpu_starting("cpu"), cpu_starting("cpu2")
+    if w1 and not w2:
+        if not s2 and cpu_load("cpu") >= 2:
+            return "cpu2"
+        return "cpu"
+    if w2 and not w1:
+        if not s1 and cpu_load("cpu2") >= 2:
+            return "cpu"
+        return "cpu2"
+    if w1 and w2:
+        return pick_cpu()
+    if s2 and not s1:
+        return "cpu"
+    if s1 and not s2:
+        return "cpu2"
+    if cpu_load("cpu") >= 2:
+        return pick_cpu()
+    return "cpu"
+
+
+def cmd_run(a):
+    kind = "t4" if a.gpu else choose_cpu(bool(a.profile))
+    cwd = os.path.realpath(a.cwd or os.getcwd())
+    inputs = [abspath(p, cwd) for p in a.inp]
+    for prof in a.profile:
+        if prof not in PROFILES: log(f"unknown profile {prof}; have {', '.join(PROFILES)}"); sys.exit(2)
+        inputs += [abspath(p, cwd) for p in PROFILES[prof]]
+    outs = [abspath(d, cwd) for d in a.out]
+    command = " ".join(a.command).strip()
+    if command.startswith("-- "): command = command[3:]
+    if not command: log("nothing to run (put the command after --)"); sys.exit(2)
+    caller = os.environ.get("COLAB_CALLER") or caller_of(cwd)
+    prio = job_priority()
+    proj = project_of(caller, os.environ.get("COLAB_PROJECT"))
+    vram = job_gpu_mem() if a.gpu else 0.0
+    fallback = os.environ.get("COLAB_FALLBACK_RC")   # set by a caller that can run the job itself: never hang on Colab
+    t0 = time.time()
+    if fallback:
+        def late(*_):
+            if JOB_STARTED: return
+            if STARTING and time.time() - t0 < 420: signal.alarm(5); return
+            log(f"no turn on Colab after {time.time() - t0:.0f}s; giving up there"); sys.exit(3)
+        signal.signal(signal.SIGALRM, late); signal.alarm(GIVE_UP_WAIT)
+    u0 = balance()
+    if kind == "t4": in_line("-", caller, proj=proj, prio=prio, vram=vram)
+    name = ensure_box(kind)
+    # busy lock: reap never stops a runtime while any job holds this (shared) lock
+    busy = open(STATE / f"{name}.busy", "w"); fcntl.flock(busy, fcntl.LOCK_SH)
+    if name == "pool-t4" and os.environ.get("COLAB_T4_FALLBACK_ACTIVE") == "1" and (STATE / "pool-t4.draining").exists():
+        fcntl.flock(busy, fcntl.LOCK_UN); busy.close(); bounce_to_primary_if_ready(force=True)
+    lane = take_lane(name, caller, proj=proj, prio=prio, vram=vram); tl = time.time(); b0 = lanes_busy(name)
+    mon = GpuMon(name) if a.gpu else None
+    tag = None
+    rl = None
+    if prio == "background":
+        def on_kick(*_): raise Kicked
+        signal.signal(signal.SIGUSR1, on_kick)
+    try:
+        if fallback: signal.alarm(max(GIVE_UP_WAIT, 420))
+        if a.git:
+            root = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+            if not root: log(f"{cwd} is not in a git repo"); sys.exit(2)
+            rl = acquire_repo_lock(name, root, exclusive=bool(getattr(a, "sync_outputs", False) or outs))
+        up = sync_in(name, inputs)
+        if inputs: log(f"uploaded {len(inputs)} input path(s) in {up:.0f}s")
+        out_mark = f"/tmp/colab-out-mark-{os.getpid()}" if outs else None
+        mk = " ".join(shlex.quote(d) for d in outs + [cwd])
+        mark_prefix = f"touch {shlex.quote(out_mark)} && " if out_mark else ""
+        remote = (f"mkdir -p {mk} && {mark_prefix}cd {shlex.quote(cwd)} && export HOME={shlex.quote(str(HOME))} "
+                  f"OFFLOAD_THREADS=$(nproc) PATH=/usr/local/bin:$PATH && "
+                  f"timeout {int(a.timeout * 60)} bash -c {shlex.quote(command)}")
+        log(f"running on {name}: {command[:160]}")
+        t1 = time.time()
+        global JOB_STARTED; JOB_STARTED = True
+        if fallback: signal.alarm(0)
+        tag, remote = tagged(remote)
+        def stop(sig, _):   # stopped here (a time limit, Ctrl-C, a killed terminal): stop it on the runtime too
+            try: kill_remote(name, tag)
+            finally: os._exit(128 + sig)
+        signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop); signal.signal(signal.SIGHUP, stop)
+        if fallback:   # no second try there: a dropped or hung connection hands the job back to the caller, its copy on Colab stopped first
+            try: rc = subprocess.run(["ssh", "-F", str(SSH_CFG), name, remote], env=ENV, timeout=GIVE_UP_RUN + 45).returncode
+            except subprocess.TimeoutExpired: rc = 255
+            if rc == 255:
+                log("the connection to Colab dropped during the job; stopping it there")
+                try: kill_remote(name, tag)
+                except subprocess.TimeoutExpired: log("could not reach the runtime to stop it; its own time limit will")
+            if rc in (221, 255): rc = int(fallback)
+        else:
+            rc = ssh(name, remote, what="job", tag=tag).returncode
+        signal.signal(signal.SIGTERM, signal.SIG_DFL); signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        if rc == 219 and os.environ.get("COLAB_FALLBACK_RC"):   # repo-setup.sh: the install failed, the command never ran
+            rc = int(os.environ["COLAB_FALLBACK_RC"])
+        run_s = time.time() - t1
+        down = 0.0
+        synced_outs = []
+        if outs:
+            if rc == 124: down += save_partial(name, outs, out_mark)
+            if rc != 0:
+                ssh(name, f"rm -f {shlex.quote(out_mark)}", what="cleanup", capture_output=True)
+                log(f"job failed (rc={rc}); skipped downloading --out (local folder untouched): {', '.join(outs)}")
+            else:
+                # Verify the job actually wrote at least one fresh file to every requested --out dir
+                # before touching local files, so a silent failure never looks like a fresh build.
+                chk_lines = [
+                    f'[ -n "$(find {shlex.quote(d)} -type f -cnewer {shlex.quote(out_mark)} -print -quit 2>/dev/null)" ] && printf "FRESH\\t%s\\n" {shlex.quote(d)} || printf "EMPTY\\t%s\\n" {shlex.quote(d)}'
+                    for d in outs
+                ]
+                chk_cmd = "; ".join(chk_lines) + f"; rm -f {shlex.quote(out_mark)}"
+                r_chk = ssh(name, chk_cmd, what="check --out freshness", capture_output=True, text=True)
+                fresh_dirs, empty_dirs = [], []
+                for line in (r_chk.stdout or "").splitlines():
+                    if line.startswith("FRESH\t"):
+                        fresh_dirs.append(line.split("\t", 1)[1])
+                    elif line.startswith("EMPTY\t"):
+                        empty_dirs.append(line.split("\t", 1)[1])
+                if not fresh_dirs and not empty_dirs:
+                    empty_dirs = list(outs)
+                if fresh_dirs:
+                    down += sync_out(name, fresh_dirs)
+                    synced_outs.extend(fresh_dirs)
+                if empty_dirs:
+                    log(f"ERROR: job exited 0 but wrote nothing new to --out ({', '.join(empty_dirs)}); local folder untouched")
+                    rc = 2
+        out_list_file = getattr(a, "out_list_file", None)
+        out_mark_file = getattr(a, "out_mark_file", None)
+        if out_list_file:
+            if rc == 0:
+                r_out = ssh(name, f"cat {shlex.quote(out_list_file)} 2>/dev/null; rm -f {shlex.quote(out_list_file)} {shlex.quote(out_mark_file or '')}",
+                            what="list build outputs", capture_output=True, text=True)
+                sync_root = getattr(a, "sync_root", "")
+                found = []
+                for line in (r_out.stdout or "").splitlines():
+                    p = os.path.normpath(line.strip())
+                    if p and sync_root and (p == sync_root or p.startswith(sync_root + os.sep)):
+                        found.append(p)
+                if found:
+                    down += sync_out(name, found)
+                    synced_outs.extend(found)
+                    log(f"synced {len(found)} build output dir(s) in {down:.0f}s: {', '.join(os.path.relpath(d, sync_root) for d in found[:6])}")
+            else:
+                ssh(name, f"rm -f {shlex.quote(out_list_file)} {shlex.quote(out_mark_file or '')}", what="cleanup", capture_output=True)
+    except Kicked:
+        signal.signal(signal.SIGUSR1, signal.SIG_DFL)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL); signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        if tag:
+            try: kill_remote(name, tag)
+            except Exception: pass
+        gm = mon.summary() if mon else {}
+        b1 = lanes_busy(name); held = time.time() - tl
+        if not lane.closed: lane.close()
+        if rl is not None:
+            try: fcntl.flock(rl, fcntl.LOCK_UN); rl.close()
+            except OSError: pass
+            rl = None
+        touch(name); fcntl.flock(busy, fcntl.LOCK_UN); schedule_reap(name)
+        est = share_units(name, held, b0, b1)
+        record(dict(ts=datetime.now().isoformat(timespec="seconds"), box=name, caller=caller, project=proj, priority=prio,
+                    gpu_mem_gb=(vram if a.gpu else None), rc=76, kicked=True, total_s=round(time.time() - t0),
+                    run_s=round(held), queue_s=round(tl - t0), lanes_busy=[b0, b1], est_units=round(est, 4),
+                    cmd=getattr(a, "label", None) or (command.split()[0] if command.split() else ""), **gm))
+        requeue_after_kick(name)
+    finally:
+        signal.signal(signal.SIGUSR1, signal.SIG_DFL)
+        if rl is not None:
+            try: fcntl.flock(rl, fcntl.LOCK_UN); rl.close()
+            except OSError: pass
+            rl = None
+    gm = mon.summary() if mon else {}
+    b1 = lanes_busy(name); held = time.time() - tl
+    lane.close()
+    touch(name)
+    fcntl.flock(busy, fcntl.LOCK_UN)
+    schedule_reap(name)
+    u1 = balance()
+    total = time.time() - t0
+    est = share_units(name, held, b0, b1)
+    record(dict(ts=datetime.now().isoformat(timespec="seconds"), box=name, caller=caller, project=proj, priority=prio,
+                gpu_mem_gb=(vram if a.gpu else None), rc=rc, total_s=round(total),
+                run_s=round(run_s), queue_s=round(tl - t0), up_s=round(up), down_s=round(down), lanes_busy=[b0, b1],
+                balance_before=u0.get("balance"), balance_after=u1.get("balance"), est_units=round(est, 4),
+                cmd=getattr(a, "label", None) or (command.split()[0] if command.split() else ""), **gm))
+    log(f"done rc={rc}: job {run_s:.0f}s, total {total:.0f}s, ~{est:.3f} units ({caller}); balance {u1.get('balance')}")
+    if gm: log(f"while it ran there: GPU {gm['gpu_util_mean']}% busy on average (peak {gm['gpu_util_max']}%, memory up to "
+               f"{gm['gpu_mem_max_mb']} MB), load {gm['load_mean']} on {gm['cpus']} cores (peak {gm['load_max']})")
+    if rc == 0 and synced_outs: log("results in " + ", ".join(synced_outs))
+    sys.exit(rc)
+
+
+class GpuMon:
+    """Every 5 s while a job holds its GPU lane: the runtime's load and GPU use (nvidia-smi), over the job's own ssh
+    master. Box-wide numbers: other jobs on the runtime count too."""
+    def __init__(self, name):
+        self.name, self.f, self.rows = name, f"/tmp/colab-mon-{os.getpid()}", None
+        loop = ("while :; do echo $(date +%s) $(cut -d' ' -f1 /proc/loadavg) $(nproc) "
+                "$(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits 2>/dev/null | tr -d ' ' | tr ',' ' '); sleep 5; done")
+        try: ssh(name, f"nohup bash -c {shlex.quote(loop)} > {self.f} 2>&1 < /dev/null & echo $! > {self.f}.pid", capture_output=True, timeout=30)
+        except Exception: pass
+    def stop(self):
+        if self.rows is not None: return self.rows
+        self.rows = []
+        try:
+            r = ssh(self.name, f"kill $(cat {self.f}.pid) 2>/dev/null; cat {self.f}; rm -f {self.f} {self.f}.pid", capture_output=True, text=True, timeout=30)
+            for line in (r.stdout or "").splitlines():
+                w = line.split()
+                if len(w) >= 5: self.rows.append((float(w[1]), int(w[2]), float(w[3]), float(w[4])))
+        except Exception: pass
+        return self.rows
+    def summary(self):
+        rows = self.stop()
+        if not rows: return {}
+        ld = [r[0] for r in rows]; g = [r[2] for r in rows]; m = [r[3] for r in rows]
+        return dict(gpu_util_mean=round(sum(g) / len(g)), gpu_util_max=round(max(g)), gpu_mem_max_mb=round(max(m)),
+                    load_mean=round(sum(ld) / len(ld), 1), load_max=round(max(ld), 1), cpus=rows[0][1], samples=len(rows))
+
+
+def jobs_waiting(name):
+    """Jobs waiting for a lane on this runtime. Reads under the queue's lock: it is emptied and rewritten at every look."""
+    with open(STATE / f"{name}.queue", "a+") as h:
+        fcntl.flock(h, fcntl.LOCK_SH); h.seek(0)
+        return sum(1 for l in h.read().splitlines() if l.strip() and os.path.exists(f"/proc/{l.split()[0]}"))
+
+
+def gpu_up():
+    live = live_sessions()
+    return next((k for k in GPU_CHAIN if BOXES[k]["name"] in live), None)
+
+
+def cpu_load(kind):
+    """Busy lanes plus waiting jobs on a CPU runtime."""
+    n = BOXES[kind]["name"]
+    return lanes_busy(n) + jobs_waiting(n)
+
+
+def cpus():
+    """The CPU runtimes, least busy first; the first one wins a tie, so the second only starts when it is needed."""
+    return sorted(("cpu", "cpu2"), key=cpu_load) if ACCOUNT == "primary" else ["cpu"]
+
+
+def pick_cpu():
+    return cpus()[0]
+
+
+def cmd_account(a):
+    """Move colab-run to another Google account: hold new jobs, let running ones finish, stop our runtimes on the
+    old account, then switch. Nothing is cut off mid-job."""
+    global ENV, ACCOUNT
+    if not a.name:
+        print(ACCOUNT); return
+    if a.name not in ACCOUNTS: log(f"unknown account {a.name}; have {', '.join(ACCOUNTS)}"); sys.exit(2)
+    if a.name == ACCOUNT: log(f"already on {a.name}"); return
+    STATE.mkdir(parents=True, exist_ok=True)
+    starts = []
+    for b in BOXES.values():
+        f = open(STATE / f"{b['name']}.start.lock", "a+"); fcntl.flock(f, fcntl.LOCK_EX); starts.append(f)
+    log("new jobs are held; waiting for running jobs to finish")
+    live = live_sessions()
+    for b in BOXES.values():
+        n = b["name"]
+        bl = open(STATE / f"{n}.busy", "a+"); fcntl.flock(bl, fcntl.LOCK_EX)
+        if n in live:
+            stop_box(n); log(f"stopped {n} on {ACCOUNT}")
+        state_file(n).unlink(missing_ok=True)
+        fcntl.flock(bl, fcntl.LOCK_UN); bl.close()
+    ACCOUNT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    put(ACCOUNT_FILE, a.name + "\n")
+    ACCOUNT, ENV = a.name, account_env(a.name)
+    u = usage()
+    log(f"now on {a.name}: balance {u.get('balance')} units")
+    for f in starts: fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def cmd_status(a):
+    u = usage()
+    print(f"account {ACCOUNT}: balance {u.get('balance')} units, burning {u.get('rate')}/h, {u.get('active')} runtime(s) on the account")
+    live = live_sessions()
+    for kind, b in BOXES.items():
+        f = state_file(b["name"])
+        d = read_state(b["name"])
+        busy = False
+        p = STATE / f"{b['name']}.busy"
+        if p.exists():
+            with open(p) as h:
+                try: fcntl.flock(h, fcntl.LOCK_EX | fcntl.LOCK_NB); fcntl.flock(h, fcntl.LOCK_UN)
+                except BlockingIOError: busy = True
+        idle = f", idle {int((time.time() - d['last_used']) / 60)} min" if d.get("last_used") else ""
+        print(f"{b['name']:8} {b['label']:16} {'UP' if b['name'] in live else 'down'}{' (job running)' if busy else ''}"
+              f"{idle if b['name'] in live else ''}")
+    if ACCOUNT == "primary" and (STATE / "pool-t4.json").exists():
+        d = read_state("pool-t4")
+        busy = box_busy("pool-t4")
+        dr = " (draining; no new jobs)" if (STATE / "pool-t4.draining").exists() else ""
+        idle = f", idle {int((time.time() - d['last_used']) / 60)} min" if d.get("last_used") else ""
+        print(f"pool-t4   T4 fallback (secondary) UP{' (job running)' if busy else ''}{dr}{idle}")
+
+
+def cmd_line(a):
+    """The one GPU line: what runs, then who waits, in order (with priority, project, GPU memory)."""
+    now = time.time(); gpus = sorted({n for p in STATE.glob("pool-*.lane.*") if not (n := p.name.split(".lane.")[0]).startswith("pool-cpu")})
+    run = []
+    for n in gpus:
+        for r in running_lanes(n):
+            run.append((n, r))
+    print(f"{len(run)} running" + ("  [kicking: ON]" if kick_enabled() else ""))
+    by_box = {}
+    for n, r in run:
+        by_box.setdefault(n, []).append(r)
+        tags = []
+        if r["prio"] != "normal": tags.append(r["prio"].upper())
+        if r["proj"] != r["caller"]: tags.append(f"proj:{r['proj']}")
+        if r["vram"] > 1: tags.append(f"{r['vram']:g}G")
+        extra = f"  [{', '.join(tags)}]" if tags else ""
+        print(f"    {r['caller']:28} on {n} since {r['since']}{extra}")
+    for n, rs in by_box.items():
+        sp = box_spec(n)
+        if sp and sp.get("vram"):
+            used = sum(r["vram"] for r in rs)
+            print(f"    ({n}: {len(rs)}/{sp['lanes']} spots, {used:g}/{sp['vram']:g} GB reserved)")
+    meta = read_meta()
+    wait = {e[0]: e for e in edit_list(STATE / "gpu.line", lambda q: [list(e) for e in q]) if len(e) > 3}
+    for n in gpus:   # jobs that started before the one line existed are only in their runtime's queue
+        if (STATE / f"{n}.queue").exists():
+            for e in edit_list(STATE / f"{n}.queue", lambda q: [list(e) for e in q]):
+                m = meta.get(e[0]) or {}
+                wait.setdefault(e[0], [e[0], e[1], n, m.get("caller", "?"), m.get("prio", "normal"), m.get("proj", "?"), f"{m.get('vram', 1):g}"])
+    print(f"{len(wait)} waiting")
+    for k, e in enumerate(sorted(wait.values(), key=line_key), 1):
+        prio = e[4] if len(e) > 4 else "normal"
+        proj = e[5] if len(e) > 5 else ""
+        vram = e[6] if len(e) > 6 else "1"
+        tags = []
+        if prio != "normal": tags.append(prio.upper())
+        if proj and proj != "?" and proj != e[3]: tags.append(f"proj:{proj}")
+        try:
+            if float(vram) > 1: tags.append(f"{float(vram):g}G")
+        except ValueError: pass
+        extra = f"  [{', '.join(tags)}]" if tags else ""
+        print(f"{k:3} {e[3]:28} {'for any GPU' if e[2] == '-' else 'for ' + e[2]}, {(now - float(e[1])) / 60:.0f} min{extra}")
+
+
+def cmd_kick(a):
+    """Show or toggle whether high-priority jobs may kick running background jobs (off by default)."""
+    if not a.state:
+        print("kicking is ON (high-priority jobs may kick running background jobs)" if kick_enabled()
+              else "kicking is OFF (default; use 'colab-run kick on' or '--kick' on a high job)")
+        return
+    val = a.state.strip().lower()
+    if val not in ("on", "off"):
+        log("usage: colab-run kick [on|off]"); sys.exit(2)
+    KICK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    put(KICK_FILE, val + "\n")
+    print(f"kicking is now {val.upper()}")
+
+
+def cmd_up(a):
+    global ASKING, UP_ONLY
+    if a.ask:
+        one = open(STATE / "ask.lock", "a+")
+        try: fcntl.flock(one, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError: return
+        ASKING = True; log(f"{datetime.now():%b %d %H:%M:%S} asking Colab for a GPU until one starts")
+    else:
+        UP_ONLY = True
+    name = ensure_box("t4" if a.gpu else "cpu"); schedule_reap(name)
+    if a.gpu and ACCOUNT == "primary":
+        live_sessions(fresh=True); drain_fallback_t4()
+
+
+def cmd_down(a):
+    if a.drain:
+        if not a.gpu: log("--drain only applies with --gpu"); sys.exit(2)
+        n = BOXES["t4"]["name"]
+        STATE.mkdir(parents=True, exist_ok=True)
+        dl = open(STATE / f"{n}.drain.lock", "a+")
+        try: fcntl.flock(dl, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError: return
+        draining = STATE / f"{n}.draining"
+        try:
+            if n not in live_sessions(fresh=True):
+                state_file(n).unlink(missing_ok=True)
+                return
+            put(draining, f"{time.time():.0f}\n")
+            log(f"{datetime.now():%b %d %H:%M:%S} bigger GPU is up on the primary account: no new jobs for {n}; waiting for running tasks to finish, then closing it")
+            sl = open(STATE / f"{n}.start.lock", "a+"); fcntl.flock(sl, fcntl.LOCK_EX)
+            try:
+                bl = open(STATE / f"{n}.busy", "a+"); fcntl.flock(bl, fcntl.LOCK_EX)
+                try:
+                    if n in live_sessions(fresh=True):
+                        stop_box(n)
+                        log(f"{datetime.now():%b %d %H:%M:%S} closed {n} after running tasks finished")
+                    state_file(n).unlink(missing_ok=True)
+                finally:
+                    fcntl.flock(bl, fcntl.LOCK_UN); bl.close()
+            finally:
+                fcntl.flock(sl, fcntl.LOCK_UN); sl.close()
+        finally:
+            draining.unlink(missing_ok=True)
+            fcntl.flock(dl, fcntl.LOCK_UN); dl.close()
+        return
+    kinds = list(BOXES) if a.all else ["t4" if a.gpu else "cpu"]
+    for k in kinds:
+        n = BOXES[k]["name"]
+        if n in live_sessions():
+            r = stop_box(n)
+            log(f"stopped {n}" if r.returncode == 0 else f"stop {n} failed: {(r.stdout + r.stderr)[-300:]}")
+    u = usage(); log(f"balance {u.get('balance')}, burning {u.get('rate')}/h")
+
+
+def cmd_ssh(a):
+    name = ensure_box("t4" if a.gpu else "cpu")
+    busy = open(STATE / f"{name}.busy", "w"); fcntl.flock(busy, fcntl.LOCK_SH)
+    rc = subprocess.call(["ssh", "-F", str(SSH_CFG), "-t", name, f"export HOME={shlex.quote(str(HOME))}; cd; exec bash -l"], env=ENV)
+    touch(name); schedule_reap(name); sys.exit(rc)
+
+
+def cmd_reap(a):
+    if not os.environ.get("COLAB_REAP_ONE"):
+        for other in ACCOUNTS:
+            if other != ACCOUNT:
+                subprocess.run([os.path.realpath(__file__), "reap"], env=dict(os.environ, COLAB_ACCOUNT=other, COLAB_REAP_ONE="1"))
+    u = usage()
+    if u.get("balance") is not None:
+        BALANCE.parent.mkdir(parents=True, exist_ok=True)
+        with open(BALANCE, "a") as f:
+            f.write(json.dumps(dict(ts=datetime.now().isoformat(timespec="seconds"), account=ACCOUNT, **u)) + "\n")
+    if ACCOUNT == "primary" and gpu_up() and (STATE / "pool-t4.json").exists():
+        drain_fallback_t4()
+    for n in orphan_masters():   # a master alive with its socket gone holds the runtime's one ssh slot
+        time.sleep(5)               # a master that is just connecting has no socket yet: look twice
+        if n in orphan_masters(): kill_master(n, "orphaned master (socket gone), found by reap")
+    stop_left_behind()
+    live = None
+    for kind, b in BOXES.items():
+        n = b["name"]
+        f = state_file(n)
+        if not f.exists(): continue
+        d = read_state(n)
+        idle = time.time() - d.get("last_used", 0)
+        age = time.time() - d.get("started", time.time())
+        p = STATE / f"{n}.busy"; p.touch()
+        with open(p) as h:
+            try:
+                fcntl.flock(h, fcntl.LOCK_EX | fcntl.LOCK_NB); busy = False
+            except BlockingIOError:
+                busy = True
+            if (not busy and idle > min(b["keep_min"], d.get("keep_min", b["keep_min"])) * 60) or (not busy and age > MAX_HOURS * 3600) or age > (MAX_HOURS + 1) * 3600:
+                if live is None: live = live_sessions()
+                if n in live:
+                    r = stop_box(n)
+                    print(f"{datetime.now():%F %T} reap: stopped {n} (idle {idle/60:.0f} min, age {age/3600:.1f} h) rc={r.returncode}")
+                f.unlink(missing_ok=True)
+            if not busy:
+                fcntl.flock(h, fcntl.LOCK_UN)
+
+
+def cmd_history(a):
+    """Units per day: real spend on all accounts together (each one's balance drops, logged every 5 min; includes other Colab
+    users of the accounts) and colab-run's per-job estimates, split by caller (worktree / project folder)."""
+    since = datetime.now() - timedelta(days=a.days)
+    days = {}
+    if HISTORY.exists():
+        for line in HISTORY.read_text().splitlines():
+            e = json.loads(line)
+            if datetime.fromisoformat(e["ts"]) < since: continue
+            d = days.setdefault(e["ts"][:10], {"jobs": 0, "est": 0.0, "callers": {}})
+            c = e.get("caller") or "(before caller log)"
+            d["jobs"] += 1; d["est"] += e.get("est_units") or 0
+            cc = d["callers"].setdefault(c, [0, 0.0]); cc[0] += 1; cc[1] += e.get("est_units") or 0
+    real = {}
+    last = {}
+    if BALANCE.exists():
+        # per account: switching accounts or idle credit expirations are not spending
+        for line in BALANCE.read_text().splitlines():
+            e = json.loads(line)
+            acct = e.get("account") or "primary"
+            prev = last.get(acct)
+            if prev is not None and e["balance"] < prev["balance"] and datetime.fromisoformat(e["ts"]) >= since:
+                drop = prev["balance"] - e["balance"]
+                c_idle = e.get("active") == 0 and (e.get("rate") or 0) == 0
+                p_idle = prev.get("active") == 0 and (prev.get("rate") or 0) == 0
+                if not ((c_idle and p_idle and drop > 2.0) or (c_idle and drop > 25.0)):
+                    r = real.setdefault(e["ts"][:10], {})
+                    r[acct] = r.get(acct, 0.0) + drop
+            last[acct] = e
+    if not days and not real: print("no jobs yet"); return
+    for day in sorted(set(days) | set(real)):
+        d = days.get(day, {"jobs": 0, "est": 0.0, "callers": {}})
+        spent = real.get(day, {})
+        r = f"{sum(spent.values()):.2f}" if spent else "n/a"
+        print(f"{day}: all accounts spent {r} units; colab-run {d['jobs']} jobs ~{d['est']:.2f} units")
+        for acct in sorted(last):
+            u = spent.get(acct, 0.0)
+            print(f"  {acct:14} {u:.2f} units, {last[acct]['balance']:.2f} left now")
+        for c, (n, u) in sorted(d["callers"].items(), key=lambda x: -x[1][1]):
+            print(f"    {c:28} {n:4} jobs  ~{u:.3f} units")
+
+
+def add_queue_args(p):
+    p.add_argument("--priority", choices=("high", "normal", "background", "bg", "low", "urgent"), help="high, normal (default), or background")
+    p.add_argument("--gpu-mem", type=float, help="GPU memory needed in GB (default 1)")
+    p.add_argument("--project", help="project name for the half-spot cap while others wait")
+    p.add_argument("--no-t4", action="store_true", help="skip the secondary account's T4 fallback (wait for the primary account's GPU)")
+    p.add_argument("--kick", action="store_true", help="allow this high-priority job to kick a running background job")
+
+
+def apply_queue_args(a):
+    if getattr(a, "priority", None): os.environ["COLAB_PRIORITY"] = norm_prio(a.priority)
+    if getattr(a, "gpu_mem", None) is not None: os.environ["COLAB_GPU_MEM"] = f"{max(0.5, float(a.gpu_mem)):g}"
+    if getattr(a, "project", None): os.environ["COLAB_PROJECT"] = a.project
+    if getattr(a, "no_t4", False): os.environ["COLAB_T4_FALLBACK"] = "0"
+    if getattr(a, "kick", False): os.environ["COLAB_KICK"] = "1"
+
+
+def gate_door(sub):
+    """Notify compute-gate when an agent starts a job directly. Exit 3 refuses; errors/timeouts carry on."""
+    me = str(os.getpid())
+    if os.environ.get("COLAB_GATE_PID") == me:
+        return
+    os.environ["COLAB_GATE_PID"] = me
+    gate_bin = shutil.which("compute-gate") or str(HOME / ".local/bin/compute-gate")
+    try:
+        r = subprocess.run([gate_bin, "door", "colab-run", sub], timeout=5)
+        if r.returncode == 3:
+            sys.exit(3)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def main():
+    STATE.mkdir(parents=True, exist_ok=True)
+    argv = sys.argv[1:]
+    sub = argv[0] if argv and argv[0] in ("status", "up", "down", "ssh", "reap", "history", "run", "account", "repo", "line", "kick") else "run"
+    if argv and argv[0] == sub: argv = argv[1:]
+    p = argparse.ArgumentParser(prog="colab-run", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--gpu", action="store_true")
+    p.add_argument("--ask", action="store_true", help=argparse.SUPPRESS)
+    if sub == "line": p.parse_args(argv); return cmd_line(None)
+    if sub == "kick":
+        p.add_argument("state", nargs="?", choices=("on", "off"))
+        return cmd_kick(p.parse_args(argv))
+    if sub == "run":
+        add_queue_args(p)
+        p.add_argument("--in", dest="inp", action="append", default=[])
+        p.add_argument("--profile", action="append", default=[])
+        p.add_argument("--out", action="append", default=[])
+        p.add_argument("--cwd")
+        p.add_argument("--timeout", type=float, default=120, help="minutes (default 120)")
+        p.add_argument("--git", action="store_true", help="upload the repo around --cwd: git-tracked files minus secrets")
+        if "--" in argv:
+            i = argv.index("--"); opts, rest = argv[:i], argv[i + 1:]
+        else:
+            opts, rest = argv, []
+        a = p.parse_args(opts); a.command = rest
+        if not rest: p.print_help(); sys.exit(2)
+        apply_queue_args(a)
+        gate_door("run")
+        return cmd_run(a)
+    if sub == "repo":
+        # colab-run repo [--in PATH]... [--out DIR]... [--sync-outputs] [--timeout MIN] -- 'command'
+        add_queue_args(p)
+        p.add_argument("--timeout", type=float, default=30, help="minutes (default 30)")
+        p.add_argument("--in", dest="inp", action="append", default=[])
+        p.add_argument("--out", action="append", default=[])
+        p.add_argument("--sync-outputs", action="store_true", help="sync touched dist/build output dirs inside the repo back on success")
+        if "--" in argv:
+            i = argv.index("--"); opts, rest = argv[:i], argv[i + 1:]
+        elif any(x in ("-h", "--help") for x in argv):
+            opts, rest = argv, []
+        else:
+            opts, rest = [], argv
+        a = p.parse_args(opts)
+        apply_queue_args(a)
+        user = " ".join(rest).strip()
+        if not user: log("nothing to run (put the command after --)"); sys.exit(2)
+        gate_door("repo")
+        cwd = os.path.realpath(os.getcwd())
+        root = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+        if not root: log(f"{cwd} is not in a git repo"); sys.exit(2)
+        common = subprocess.run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True).stdout.strip()
+        project = os.path.basename(os.path.dirname(common)) if common.endswith("/.git") else os.path.basename(root)
+        os.environ.setdefault("COLAB_CALLER", project)
+        nodev = detect_node_version(root)
+        node_opts = os.environ.get("NODE_OPTIONS", "")
+        setup = str(HERE / "repo-setup.sh"); watch = str(HERE / "repo-watch.py")
+        a.gpu = False; a.git = True; a.inp = [setup, watch, *a.inp]; a.profile = []; a.cwd = cwd
+        a.label = "repo:" + (user.split()[0] if user.split() else "")
+        env_bits = f"COLAB_NODE_VERSION={shlex.quote(nodev)}"
+        if node_opts:
+            env_bits += f" COLAB_NODE_OPTIONS={shlex.quote(node_opts)}"
+        body = user
+        if a.sync_outputs:
+            mark = f"/tmp/colab-mark-{os.getpid()}"
+            out_list = f"/tmp/colab-outs-{os.getpid()}.txt"
+            a.out_mark_file = mark
+            a.out_list_file = out_list
+            a.sync_root = root
+            q_root = shlex.quote(root)
+            q_mark = shlex.quote(mark)
+            q_list = shlex.quote(out_list)
+            find_cmd = (
+                f"find {q_root} -maxdepth 4 "
+                r"\( -name .git -o -name node_modules -o -name .vite-plus -o -name .turbo -o -name .cache -o -name src -o -name sources -o -name test -o -name tests \) -prune -o "
+                r"-type d \( -name dist -o -name dist-electron -o -name build -o -name web-build -o -name out -o -name .output \) -print "
+                f'| while IFS= read -r _od; do [ -n "$(find "$_od" -type f -cnewer {q_mark} -print -quit 2>/dev/null)" ] && printf "%s\\n" "$_od"; done > {q_list}'
+            )
+            body = f"touch {q_mark} && {{ {user}; }}; _rc=$?; if [ $_rc -eq 0 ]; then {find_cmd}; fi; exit $_rc"
+        a.command = [f"cd {shlex.quote(root)} && {env_bits} source {shlex.quote(setup)} && cd {shlex.quote(cwd)} && {body}"]
+        if os.environ.get("COLAB_FALLBACK_RC"):
+            a.command = [f"python3 {shlex.quote(watch)} {GIVE_UP_RUN} {GIVE_UP_IDLE} -- {shlex.quote(a.command[0])}"]
+        try:
+            return cmd_run(a)
+        except SystemExit as e:
+            # COLAB_FALLBACK_RC: the caller's code for "Colab could not take the job, run it where you are"
+            if os.environ.get("COLAB_FALLBACK_RC") and not JOB_STARTED and e.code not in (0, None) \
+                    and not (e.code == 75 and not os.environ.get("COLAB_RETRY")):
+                sys.exit(int(os.environ["COLAB_FALLBACK_RC"]))
+            raise
+    if sub == "account":
+        p.add_argument("name", nargs="?")
+        return cmd_account(p.parse_args(argv))
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--drain", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--days", type=int, default=7)
+    a = p.parse_args(argv)
+    dict(status=cmd_status, up=cmd_up, down=cmd_down, ssh=cmd_ssh, reap=cmd_reap, history=cmd_history)[sub](a)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit as e:
+        if e.code == 75 and not os.environ.get("COLAB_RETRY"):
+            log("starting a fresh runtime and running the job again (once)")
+            env = dict(os.environ, COLAB_RETRY="1")
+            if env.pop("COLAB_T4_FALLBACK_ACTIVE", None): env.pop("COLAB_ACCOUNT", None)
+            os.execve(os.path.realpath(__file__), [__file__, *sys.argv[1:]], env)
+        raise

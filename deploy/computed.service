@@ -1,0 +1,15 @@
+[Unit]
+Description=Compute pool scheduler (computed)
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/computed
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=2
+UMask=0077
+MemoryMax=128M
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

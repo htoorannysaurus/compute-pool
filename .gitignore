@@ -1,0 +1,11 @@
+.env
+*.env
+!*.example.env
+__pycache__/
+.pytest_cache/
+.venv/
+node_modules/
+package*.json
+dashboard/data/
+*.sqlite*
+*.jsonl

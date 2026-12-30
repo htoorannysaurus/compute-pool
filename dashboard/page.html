@@ -1,0 +1,2531 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Compute</title>
+<meta name="robots" content="noindex">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Compute">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#f4eee2">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M3 28V13l8-6v6l8-6v6l8-6 2 0v21z' fill='%23b47860' stroke='%23282018' stroke-width='2.5' stroke-linejoin='round'/%3E%3Cpath d='M8 18h16v6H8z' fill='%23f8f5ee' stroke='%23282018' stroke-width='2'/%3E%3C/svg%3E">
+<style>
+@font-face { font-family: Newsreader; src: url(assets/newsreader.woff2); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: Archivo; src: url(assets/archivo.woff2); font-weight: 100 900; font-stretch: 62% 125%; }
+/* Paper, ink outlines, dotted hard shadows. Light only. */
+:root {
+  color-scheme: light;
+  --bg: #f4eee2; --card: #f8f5ee; --line: #d8cdbf; --ink: #282018; --soft: #665c52; --track: #e9e0d3; --pick: #efdfb8; --link: #9a4526;
+  --brick: #c0603c; --clay: #b47860; --mustard: #cc9c3c; --olive: #788448; --slate: #6e8a96;
+  --primary: #2f84ad; --secondary: #c0603c; --tertiary: #cc9c3c; --home: #788448; --good: #788448; --bad: #a3401f;
+  --serif: Newsreader, Georgia, "Times New Roman", serif; --mono: ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
+}
+* { box-sizing: border-box; margin: 0; }
+html { background: var(--bg); -webkit-text-size-adjust: 100%; }
+body { font: 15px/1.45 Archivo, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; color: var(--ink); background: var(--bg); }
+[hidden] { display: none !important; }
+button, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+a { color: var(--link); }
+.soft { color: var(--soft); }
+.n { font-variant-numeric: tabular-nums; }
+.dot { display: inline-block; width: 11px; height: 11px; border: 1.5px solid var(--ink); border-radius: 50%; margin-right: 7px; flex: none; }
+
+/* frame: a side menu on a wide screen, tabs at the bottom on a phone */
+nav { position: fixed; z-index: 5; background: var(--card); }
+main { isolation: isolate; }
+nav a { color: var(--soft); text-decoration: none; -webkit-tap-highlight-color: transparent; }
+nav a[aria-current] { color: var(--ink); }
+nav svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; display: block; }
+header { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+h1 { font: 500 32px/1.1 var(--serif); letter-spacing: -.03em; }
+h2 { font: 550 19px/1.2 var(--serif); letter-spacing: -.02em; }
+h3 { font: 550 16px/1.3 var(--serif); letter-spacing: -.01em; }
+#fresh { font-size: 12.5px; color: var(--soft); text-align: right; }
+#trouble { margin-bottom: 12px; padding: 9px 12px; border-radius: 4px; border: 2px solid var(--bad); background: var(--card); font-size: 14px; }
+@media (max-width: 899px) {
+  body { font-size: 14px; padding: env(safe-area-inset-top) env(safe-area-inset-right) calc(env(safe-area-inset-bottom) + 64px) env(safe-area-inset-left); }
+  main { padding: 10px 12px 0; }
+  header { margin-bottom: 9px; }
+  h1 { font-size: 24px; }
+  h2 { font-size: 17px; }
+  .brand { display: none; }
+  nav { inset: auto 0 0; display: flex; border-top: 2px solid var(--ink); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  nav a { flex: 1; min-width: 0; min-height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 11px; font-weight: 600; }
+  nav svg { width: 19px; height: 19px; }
+  nav a[aria-current] { background: var(--pick); }
+}
+@media (min-width: 900px) {
+  nav { inset: 0 auto 0 0; width: 196px; border-right: 2px solid var(--ink); padding: 20px 12px; }
+  .brand { font: 550 26px/1 var(--serif); padding: 0 10px 18px; letter-spacing: -.03em; }
+  nav a { display: flex; align-items: center; gap: 11px; padding: 8px 10px; border-radius: 4px; border: 2px solid transparent; font-weight: 560; margin-bottom: 4px; }
+  nav a:hover { background: var(--track); } nav a[aria-current] { background: var(--pick); border-color: var(--ink); }
+  nav svg { width: 19px; height: 19px; }
+  main { margin-left: 196px; padding: 20px 28px 40px; }
+  main > * { max-width: 1180px; }
+}
+
+.card { position: relative; background: var(--card); border: 2px solid var(--ink); border-radius: 4px; min-width: 0; }
+.card::before { content: ""; position: absolute; z-index: -1; inset: 4px -6px -6px 4px; border-radius: 4px; background: radial-gradient(circle, var(--ink) .85px, transparent 1.05px) 0 0 / 3px 3px; }
+.head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; padding: 10px 14px 7px; }
+.head > .soft { font-size: 12.5px; }
+.stack { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+.empty { padding: 2px 14px 11px; color: var(--soft); }
+.foot { padding: 7px 14px 10px; font-size: 12.5px; color: var(--soft); }
+@media (max-width: 899px) {
+  .stack { gap: 11px; }
+  .head { padding: 8px 12px 5px; }
+  .empty { padding: 2px 12px 9px; font-size: 13.5px; }
+  .foot { padding: 6px 12px 8px; font-size: 12px; }
+}
+@media (min-width: 1100px) { .two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; } }
+
+/* the numbers on top: one strip, not four boxes */
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; background: var(--ink); }
+.tile { background: var(--card); padding: 10px 14px 11px; min-width: 0; }
+.tile p { font-size: 12.5px; color: var(--soft); line-height: 1.3; }
+.tile b { display: block; font: 500 32px/1.12 var(--serif); letter-spacing: -.03em; }
+@media (max-width: 699px) {
+  .tile { padding: 7px 10px 8px; }
+  .tile p { font-size: 11.5px; }
+  .tile b { font-size: 24px; }
+}
+@media (min-width: 700px) { .tiles { grid-template-columns: repeat(4, 1fr); } }
+
+/* rows */
+.rows { list-style: none; padding: 0; }
+.rows > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 12px; padding: 8px 14px; border-top: 1px solid var(--line); }
+.rows b, td b { font: 550 16px/1.3 var(--serif); letter-spacing: -.01em; overflow-wrap: anywhere; }
+.rows small, td small { font-size: 12.5px; color: var(--soft); }
+.rows b.r { font-size: 17px; }
+.rows .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 899px) {
+  .rows > li { padding: 6px 12px; gap: 0 10px; }
+  .rows b, td b { font-size: 15px; }
+  .rows b.r { font-size: 15.5px; }
+  .rows small, td small { font-size: 12px; }
+}
+.line > li { grid-template-columns: 26px minmax(0, 1fr) auto; }
+.prio { display: inline-block; font: 700 11.5px/1 Archivo, sans-serif; letter-spacing: 0; padding: 3px 6px; margin-left: 8px; border: 1.5px solid var(--ink); border-radius: 3px; vertical-align: 2px; white-space: nowrap; }
+.prio.high { background: #a3401f; color: #fff; } .prio.background { background: var(--track); color: var(--soft); border-color: var(--soft); }
+.rows .wide { grid-column: 1 / -1; }
+.daystrip { position: relative; height: 14px; margin: 5px 0 3px; border: 2px solid var(--ink); border-radius: 2px; background: repeating-linear-gradient(135deg, var(--line) 0 2px, var(--card) 2px 6px); overflow: hidden; }
+.daystrip i { position: absolute; top: 0; bottom: 0; background: var(--mustard); }
+.daystrip i.gpu { background: var(--olive); }
+.daystrip i.off { background: var(--card); }
+.sw { display: inline-block; width: 11px; height: 11px; margin-right: 6px; border: 1.5px solid var(--ink); border-radius: 2px; vertical-align: -1px; background: var(--mustard); }
+.sw.gpu { background: var(--olive); } .sw.off { background: var(--card); } .sw.none { background: repeating-linear-gradient(135deg, var(--soft) 0 1px, var(--card) 1px 4px); }
+.kick { margin: 0 16px 14px; padding: 9px 12px; border: 2px solid var(--ink); border-radius: 4px; background: var(--pick); font-size: 14px; }
+.mem { height: 18px; max-width: 284px; border: 2px solid var(--ink); border-radius: 2px; margin: 8px 0 12px; background: var(--card); display: flex; } .mem i { background: var(--olive); border-right: 2px solid var(--ink); } .mem i:last-child { border-right: 2px solid var(--ink); }
+.line .pos { grid-row: 1 / 3; align-self: center; width: 26px; height: 26px; border: 2px solid var(--ink); border-radius: 3px; display: grid; place-items: center; font: 700 12px/1 var(--mono); background: var(--card); }
+.line > li:first-child .pos { background: var(--mustard); }
+.more { background: none; border: 0; border-top: 1px solid var(--line); width: 100%; min-height: 44px; color: var(--link); font-weight: 600; cursor: pointer; }
+.state { display: inline-flex; align-items: center; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.on .dot { background: var(--good); } .warn .dot { background: var(--mustard); } .off { color: var(--soft); } .off .dot { border-color: var(--soft); }
+.slots { display: flex; gap: 4px; margin: 10px 0 12px; contain: layout style paint; }
+.slots i { position: relative; overflow: hidden; flex: 1; max-width: 44px; height: 18px; border: 2px solid var(--ink); border-radius: 2px; background: var(--card); contain: strict; }
+.slots .slot-fill { position: absolute; inset: 0; overflow: hidden; display: block; }
+.slots .slot-hatch { position: absolute; top: 0; bottom: 0; left: -12px; width: calc(100% + 24px); background: repeating-linear-gradient(135deg, transparent 0 5.4px, rgba(40, 32, 24, .24) 5.4px 7.071px); }
+.slots .slot-mark { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+.slots .slot-mark svg { width: 12px; height: 12px; display: block; }
+.slots.slim .slot-mark { display: none; }
+.pic-wrap { position: relative; display: block; flex: none; aspect-ratio: 100 / 70; }
+.pic-wrap > svg { display: block; width: 100%; height: 100%; }
+.pic-wrap > svg.ma-over { position: absolute; inset: 0; pointer-events: none; contain: strict; }
+.slots.slim { margin: 5px 0 4px; } .slots.slim i { height: 11px; max-width: 34px; border-width: 1.5px; }
+.mem.slim { height: 11px; max-width: 220px; border-width: 1.5px; margin: 4px 0 4px; }
+.mem i { transition: width .5s cubic-bezier(.2, .7, .2, 1); }
+
+/* home machines: compact single card on a phone, a wide row each on half a screen, three cards side by side on a full one */
+.homes { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-items: start; }
+@media (min-width: 1280px) { .homes { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.meter { height: 10px; border: 2px solid var(--ink); border-radius: 2px; background: var(--card); overflow: hidden; margin-top: 4px; display: flex; }
+.meter.thin { height: 7px; border-width: 1.5px; margin-top: 4px; max-width: 220px; }
+.meter i { display: block; height: 100%; background: var(--olive); border-right: 1.5px solid var(--ink); flex: none; transition: width .5s cubic-bezier(.2, .7, .2, 1); }
+.meter i:last-child { border-right: 0; }
+.meter.high i { background: var(--brick); }
+.meter i.seg-apps { background: var(--clay); }
+.meter i.seg-agents { background: var(--mustard); }
+.meter i.seg-sys { background: var(--slate); }
+.split-key { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 4px; font-size: 11.5px; color: var(--soft); font-variant-numeric: tabular-nums; line-height: 1.3; }
+.split-key span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.split-key b { font-weight: 600; color: var(--ink); font-family: inherit; font-size: inherit; }
+.split-key i { display: inline-block; width: 8px; height: 8px; border: 1.2px solid var(--ink); border-radius: 2px; flex: none; }
+.split-key i.seg-apps { background: var(--clay); }
+.split-key i.seg-agents { background: var(--mustard); }
+.split-key i.seg-sys { background: var(--slate); }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; margin: 8px 0 10px; }
+.stats dt { font-size: 12px; color: var(--soft); }
+.stats dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; font-size: 14px; }
+.stats .full { grid-column: 1 / -1; }
+.home-jobs { list-style: none; padding: 0; margin-top: 6px; border-top: 1px solid var(--line); }
+.home-jobs li { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0 0; font-size: 13.5px; }
+.home-jobs li > :first-child { overflow-wrap: anywhere; min-width: 0; }
+.home-jobs li > :last-child { white-space: nowrap; color: var(--soft); font-variant-numeric: tabular-nums; }
+.home-jobs .wait-tag { display: inline-block; font: 700 10.5px/1 Archivo, sans-serif; padding: 2px 5px; margin-right: 5px; border: 1.5px solid var(--ink); border-radius: 3px; background: var(--mustard); color: var(--ink); vertical-align: 1px; }
+.note-bar { margin: 6px 0 4px; padding: 6px 9px; border: 2px solid var(--ink); border-radius: 4px; background: var(--pick); font-size: 13px; }
+.rules-det summary { border-top: 1px solid var(--line); padding: 7px 12px; font-size: 12.5px; color: var(--soft); font-weight: 550; }
+.rules-det p { padding: 0 12px 9px; font-size: 12.5px; color: var(--soft); }
+
+/* factory drawing: right below the top strip on desktop; collapsible card at the bottom on phone so live status comes first */
+#sceneBox { border: 0; background: none; }
+#sceneBox::before { display: none; }
+#sceneBox > summary { display: none; }
+@media (min-width: 900px) {
+  #tiles { order: -2; }
+  #sceneBox { order: -1; }
+}
+@media (max-width: 899px) {
+  #sceneBox { background: var(--card); border: 2px solid var(--ink); border-radius: 4px; }
+  #sceneBox::before { display: block; }
+  #sceneBox > summary { display: flex; justify-content: space-between; align-items: center; gap: 10px; border-top: 0; padding: 9px 12px; color: var(--ink); font: 550 16px/1.2 var(--serif); }
+  #sceneBox > summary small { font: 500 12px/1.2 Archivo, sans-serif; color: var(--soft); }
+  #sceneBox[open] > summary { border-bottom: 1px solid var(--line); }
+  #scene { padding: 10px 8px 6px; }
+}
+
+/* machines that are on */
+.boxes { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); align-items: start; }
+.box { padding: 0 14px 12px; }
+.bar { display: flex; align-items: center; gap: 6px; margin: 0 -14px 10px; height: 7px; padding: 0; border-bottom: 2px solid var(--ink); background: var(--clay); }
+.bar-title { font: 700 12px/1 Archivo, sans-serif; color: var(--ink); letter-spacing: 0.02em; text-transform: uppercase; }
+.box > svg { width: 80px; flex: none; }
+.box .top { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.box dl { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; margin: 8px 0 10px; }
+.box dt { font-size: 12px; color: var(--soft); } .box dd { margin: 0; font-weight: 600; font-size: 14px; }
+.box dl.specs-foot { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--line); }
+.box ul { list-style: none; padding: 0; margin-top: 6px; } .box li { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; font-size: 14px; }
+.box li > :first-child { overflow-wrap: anywhere; min-width: 0; } .box li > :last-child { white-space: nowrap; color: var(--soft); }
+.colab-jobs { list-style: none; padding: 0; margin: 6px 0 2px; border: 1.5px solid var(--ink); border-radius: 3px; background: var(--bg); overflow: hidden; }
+.colab-jobs li { position: relative; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 5px 8px; border-top: 1px solid var(--line); font-size: 13.5px; line-height: 1.3; }
+.colab-jobs li:first-child { border-top: 0; }
+.colab-jobs li, .colab-jobs .job-stamp, .colab-jobs .ink-burst { transition: transform .16s ease-out; }
+.colab-jobs li.job-slot-wait { background: var(--card); outline: 1.5px dashed var(--soft); outline-offset: -3px; }
+.colab-jobs li.job-slot-wait > * { visibility: hidden; }
+.colab-jobs li.job-land-0 { background: var(--pick); transform: translate3d(0, -3px, 0); }
+.colab-jobs li.job-land-1 { background: var(--pick); transform: translate3d(0, 1px, 0); }
+.colab-jobs li.job-done { cursor: default; align-items: center; }
+.colab-jobs li.job-ok { background: #dfe5c8; border-left: 4px solid var(--olive); padding-left: 6px; }
+.colab-jobs li.job-fail { background: #f0d5c8; border-left: 4px solid var(--brick); padding-left: 6px; }
+.colab-jobs li.job-stop { background: var(--track); border-left: 4px solid var(--soft); padding-left: 6px; }
+.colab-jobs li.job-stop .cj-name { color: var(--soft); }
+.colab-jobs li.job-exit-1 { transform: translate3d(10px, 0, 0) scaleY(.84); transform-origin: center right; }
+.colab-jobs li.job-exit-2 { transform: translate3d(34px, 0, 0) scaleY(.35); transform-origin: center right; }
+.colab-jobs .cj-end { display: inline-flex; align-items: center; gap: 5px; flex: none; white-space: nowrap; }
+.colab-jobs .cj-end-lbl { font: 700 11px/1 Archivo, sans-serif; color: var(--soft); }
+.colab-jobs .job-stamp { width: 19px; height: 19px; display: block; flex: none; }
+.colab-jobs .job-stamp.st-0 { transform: scale(1.42) rotate(-10deg); }
+.colab-jobs .job-stamp.st-1 { transform: scale(.92) rotate(3deg); }
+.colab-jobs .ink-burst { position: absolute; right: 4px; top: 50%; margin-top: -13px; width: 26px; height: 26px; pointer-events: none; z-index: 2; }
+.colab-jobs .ink-burst.ib-0 { transform: scale(.68); }
+.colab-jobs .ink-burst.ib-1 { transform: scale(1.14); }
+.job-slip { position: fixed; left: 0; top: 0; z-index: 60; pointer-events: none; width: 156px; padding: 5px 8px 5px 11px; background: var(--pick); border: 2px solid var(--ink); border-radius: 3px; box-shadow: 3px 3px 0 var(--ink); font: 600 12px/1.2 var(--serif); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; contain: layout style paint; }
+.job-slip::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--slip-c, var(--olive)); border-right: 1.5px solid var(--ink); }
+@media (prefers-reduced-motion: reduce) {
+  .colab-jobs li.job-land-0, .colab-jobs li.job-land-1, .colab-jobs li.job-exit-1, .colab-jobs li.job-exit-2, .colab-jobs .job-stamp.st-0, .colab-jobs .job-stamp.st-1 { transform: none !important; }
+  .colab-jobs .ink-burst, .job-slip { display: none !important; }
+}
+.colab-jobs .cj-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; min-width: 0; }
+.colab-jobs .cj-name { font: 600 14px/1.25 var(--serif); color: var(--ink); overflow-wrap: anywhere; }
+.colab-jobs .cj-meta { font-size: 11.5px; color: var(--soft); white-space: nowrap; }
+.colab-jobs .cj-gb { display: inline-block; font: 700 11px/1 Archivo, sans-serif; padding: 2px 5px; border: 1.5px solid var(--ink); border-radius: 3px; background: var(--pick); color: var(--ink); white-space: nowrap; }
+.colab-jobs .cj-time { white-space: nowrap; font-size: 12.5px; color: var(--soft); font-variant-numeric: tabular-nums; flex: none; }
+.colab-jobs .wait-tag { display: inline-block; font: 700 10.5px/1 Archivo, sans-serif; padding: 2px 5px; border: 1.5px solid var(--ink); border-radius: 3px; background: var(--mustard); color: var(--ink); }
+.busy-pill { display: inline-block; font: 700 12px/1.1 Archivo, sans-serif; padding: 2px 7px; border: 1.5px solid var(--ink); border-radius: 3px; background: var(--pick); color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.res-wrap { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 4px; }
+.res-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; }
+.res-card { border: 1.5px solid var(--ink); border-radius: 4px; padding: 6px 8px 7px; }
+.res-host-card { background: var(--bg); border-left: 4px solid var(--olive); }
+.res-gpu-card { background: var(--bg); border-left: 4px solid var(--primary); }
+.res-card-hd { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 1px 8px; margin-bottom: 5px; font-size: 11.5px; line-height: 1.2; }
+.res-card-hd b { font: 700 12px/1.2 Archivo, sans-serif; color: var(--ink); letter-spacing: 0.01em; }
+.res-card-hd span { color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.res-item { min-width: 0; }
+.res-item.full { grid-column: 1 / -1; }
+.res-item .res-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 6px; font-size: 12px; line-height: 1.25; }
+.res-item .res-lbl { color: var(--soft); font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
+.res-item .res-lbl i { display: inline-block; width: 7px; height: 7px; border: 1.2px solid var(--ink); border-radius: 2px; flex: none; }
+.res-item.k-cpu .res-lbl { color: var(--ink); }
+.res-item.k-cpu .res-lbl i, .res-item.k-cpu .meter i { background: var(--slate); }
+.res-item.k-ram .res-lbl { color: var(--ink); }
+.res-item.k-ram .res-lbl i, .res-item.k-ram .meter i { background: var(--olive); }
+.res-item.k-gpu .res-lbl { color: var(--ink); }
+.res-item.k-gpu .res-lbl i, .res-item.k-gpu .meter i { background: var(--mustard); }
+.res-item.k-vram .res-lbl { color: var(--ink); }
+.res-item.k-vram .res-lbl i, .res-item.k-vram .meter i, .res-item.k-vram .mem i { background: var(--primary); }
+.res-item .meter.high i { background: var(--brick); }
+.res-item .res-val { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); text-align: right; white-space: nowrap; }
+.res-item .meter.thin { max-width: none; margin-top: 3px; }
+.res-item .mem.slim { max-width: none; margin: 3px 0 0; }
+.sec-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 0 0 10px; }
+.sec-bar h2 { font-size: 17px; }
+.sec-bar.collapsed { margin: 0; padding: 9px 14px; background: var(--card); border: 2px solid var(--ink); border-radius: 4px; box-shadow: 0 2px 0 var(--ink); }
+.sec-bar .sec-meta { font-size: 13px; color: var(--soft); margin-left: 8px; font-weight: 500; }
+.btn-ghost { font: 600 12.5px/1 Archivo, sans-serif; color: var(--ink); background: var(--card); border: 1.5px solid var(--ink); border-radius: 4px; padding: 6px 10px; cursor: pointer; white-space: nowrap; }
+.btn-ghost:hover { background: var(--pick); }
+.zoomable { cursor: pointer; }
+article.zoomable:hover { background: #fdfbf6; }
+@media (min-width: 900px) and (max-width: 1279px) {
+  /* rows: colour bar, game note, name beside the meters, then jobs under the meters while the small facts sit under the name */
+  .homes > .box { display: grid; grid-template-columns: 210px minmax(0, 1fr); column-gap: 22px; grid-template-rows: auto auto auto 1fr auto auto; }
+  .homes > .box > * { grid-column: 2; grid-row: 5; min-width: 0; }
+  .homes > .box > .bar { grid-column: 1 / -1; grid-row: 1; }
+  .homes > .box > .note-bar { grid-column: 1 / -1; grid-row: 2; margin-top: 0; }
+  .homes > .box > .top { grid-column: 1; grid-row: 3; }
+  .homes > .box > .res-wrap { grid-row: 3 / span 2; margin-top: 0; align-self: start; }
+  .homes > .box > ul { grid-row: 6; }
+  .homes > .box > dl.specs-foot { grid-column: 1; grid-row: 4 / span 3; align-self: start; grid-template-columns: auto auto; }
+  .homes > .box .res-grid { column-gap: 24px; }
+}
+li.zoomable:hover { background: rgba(40, 32, 24, .03); }
+.zoomable:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+/* Spotlight modal when clicking any machine */
+.modal-bg { position: fixed; inset: 0; z-index: 50; background: rgba(40, 32, 24, .52); display: grid; place-items: center; padding: 20px; overflow-y: auto; scrollbar-width: none; }
+.modal-bg::-webkit-scrollbar { display: none; }
+.modal-shell { position: relative; width: min(680px, 100%); padding-bottom: 8px; }
+.modal-bg[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .meter i, .mem i { transition: none !important; }
+}
+.modal-shell > .card { box-shadow: 0 6px 0 var(--ink); }
+.modal-shell .box { padding: 0 20px 18px; }
+.modal-shell .bar { margin: 0 -20px 14px; height: auto; padding: 8px 14px; justify-content: space-between; }
+.modal-close { font: 700 12.5px/1 Archivo, sans-serif; color: var(--ink); background: var(--card); border: 1.5px solid var(--ink); border-radius: 4px; padding: 5px 10px; cursor: pointer; }
+.modal-close:hover { background: var(--pick); }
+.modal-shell h2 { font-size: 24px; }
+.modal-shell .res-card { padding: 10px 12px 11px; }
+.modal-shell .res-card-hd { font-size: 13px; margin-bottom: 7px; }
+.modal-shell .res-card-hd b { font-size: 13.5px; }
+.modal-shell .res-item .res-top { font-size: 14px; }
+.modal-shell .meter.thin { height: 11px; border-width: 2px; }
+.modal-shell .mem.slim { height: 14px; border-width: 2px; }
+.modal-shell .split-key { font-size: 12.5px; margin-top: 6px; }
+.modal-shell .colab-jobs li { padding: 7px 10px; font-size: 14.5px; }
+.modal-shell .colab-jobs .cj-name { font-size: 15.5px; }
+.modal-shell .colab-jobs li { flex-wrap: wrap; }
+.modal-shell .colab-jobs .cj-main { flex: 1; }
+.box .cj-use { flex: 0 0 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; margin: 5px 0 4px; }
+.cj-of { font-size: 12px; line-height: 1.35; color: var(--soft); margin-top: 2px; }
+.box .cj-facts { flex: 0 0 100%; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 12px; margin: 2px 0 3px; }
+.box .cj-facts dt, .box .cj-facts dd { font-size: 13px; line-height: 1.4; }
+.box .cj-facts dd { font-weight: 500; color: var(--ink); white-space: normal; overflow-wrap: anywhere; }
+.spark-wrap { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.spark-meta { display: flex; justify-content: space-between; align-items: baseline; font-size: 11px; color: var(--soft); margin-bottom: 3px; font-variant-numeric: tabular-nums; }
+.spark-svg { display: block; width: 100%; height: 46px; background: var(--card); border: 1.5px solid var(--ink); border-radius: 3px; }
+@media (max-width: 899px) {
+  .colab-jobs { margin: 5px 0 2px; }
+  .colab-jobs li { padding: 4px 7px; font-size: 13px; }
+  .colab-jobs .cj-name { font-size: 13.5px; }
+  .res-wrap { gap: 5px; margin: 5px 0 4px; }
+  .res-grid { gap: 5px 10px; }
+  .res-card { padding: 5px 7px 6px; }
+  .res-card-hd { margin-bottom: 4px; font-size: 11px; }
+  .res-card-hd b { font-size: 11.5px; }
+  .res-item .res-top { font-size: 11.5px; }
+  .modal-bg { padding: 10px; align-items: start; }
+  .modal-shell .box { padding: 0 14px 14px; }
+  .modal-shell .bar { margin: 0 -14px 12px; }
+}
+
+/* tables: on a phone each row becomes a small block with its labels */
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-size: 13px; font-weight: 550; color: var(--soft); padding: 6px 16px; white-space: nowrap; }
+td { padding: 10px 16px; border-top: 1px solid var(--line); vertical-align: top; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+@media (min-width: 700px) and (max-width: 1099px) { .fold th, .fold td { padding-left: 8px; padding-right: 8px; } .fold th { white-space: normal; } }
+@media (min-width: 1100px) { .keep, .fold .num { white-space: nowrap; } }
+tr.part td:first-child { padding-left: 32px; } tr.part td { border-top: 0; padding-top: 3px; padding-bottom: 3px; color: var(--soft); }
+.fail { color: var(--bad); font-weight: 600; }
+@media (max-width: 699px) {
+  .fold thead { display: none; } .fold, .fold tbody { display: block; }
+  .fold tr { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px 12px; padding: 12px 16px; border-top: 1px solid var(--line); }
+  .fold td { display: block; border: 0; padding: 0; text-align: left; } .fold td:first-child, .fold td:nth-child(2) { grid-column: span 2; } .fold td:last-child { grid-row: 1; grid-column: 3; } .fold td:last-child::before { display: none !important; }
+  .fold td[data-l]::before { content: attr(data-l); display: block; font-size: 13px; color: var(--soft); }
+}
+
+/* chart */
+.pick { display: inline-flex; border: 2px solid var(--ink); border-radius: 4px; background: var(--card); }
+.pick button { border: 0; background: none; padding: 6px 12px; min-height: 34px; cursor: pointer; color: var(--soft); font-weight: 600; font-size: 14px; }
+.pick button[aria-pressed=true] { background: var(--mustard); color: var(--ink); }
+.key { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 0 16px; font-size: 13px; color: var(--soft); }
+.plot { position: relative; height: 216px; margin: 12px 16px 0 46px; }
+.grid { position: absolute; left: 0; right: 0; height: 1px; background: var(--line); } .grid span { position: absolute; right: calc(100% + 8px); top: -9px; font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.cols { position: absolute; inset: 0; display: flex; border: solid var(--ink); border-width: 0 0 2px 2px; }
+.col { flex: 1 1 0; max-width: 72px; min-width: 0; height: 100%; padding: 0 1px; border: 0; background: none; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; cursor: default; border-radius: 4px; }
+.col:hover, .col:focus-visible { background: var(--pick); }
+.col i { width: 100%; max-width: 24px; min-height: 3px; flex: none; border: 1.5px solid var(--ink); margin-bottom: -1.5px; }
+.col.none { background: repeating-linear-gradient(90deg, transparent 0 calc(50% - .5px), var(--line) calc(50% - .5px) calc(50% + .5px)); background-size: 100% 6px; background-position: bottom; background-repeat: no-repeat; }
+.ticks { display: flex; margin: 6px 16px 14px 46px; font-size: 12px; color: var(--soft); height: 18px; } .ticks span { flex: 1 1 0; max-width: 72px; min-width: 0; display: flex; justify-content: center; white-space: nowrap; }
+#tip { position: fixed; z-index: 9; pointer-events: none; background: var(--card); border: 2px solid var(--ink); border-radius: 4px; padding: 9px 12px; font-size: 13px; min-width: 150px; }
+#tip div { display: flex; justify-content: space-between; gap: 16px; } #tip b { font-variant-numeric: tabular-nums; }
+summary { cursor: pointer; padding: 12px 16px; border-top: 1px solid var(--line); color: var(--link); font-weight: 600; }
+select { background: var(--card); border: 2px solid var(--ink); border-radius: 4px; padding: 6px 8px; min-height: 36px; font-size: 16px; }
+
+/* the drawing */
+#scene svg { display: block; width: 100%; height: auto; max-width: 1080px; margin: 0 auto; overflow: visible; }
+#scene text { fill: var(--ink); stroke: none; font-family: var(--mono); font-weight: 600; }
+#scene .cap { font-family: var(--serif); font-weight: 500; letter-spacing: -.02em; }
+#scene .flow { fill: none; stroke-dasharray: .1 8; stroke-linecap: round; stroke-width: 3.5; }
+@media (prefers-reduced-motion: no-preference) { #scene .go .flow { animation: flow 1.2s linear infinite; } @keyframes flow { to { stroke-dashoffset: -16.2; } } }
+
+/* the workshop */
+.hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#shop { container-type: inline-size; position: relative; max-width: 430px; margin: 0 auto; aspect-ratio: 1 / 1.975; font-family: Archivo, -apple-system, sans-serif; }
+#shop canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.tag { position: absolute; transform: translateX(-50%); text-align: center; font-stretch: 82%; line-height: 1.14; white-space: nowrap; color: #f3efe6; }
+.tag b { display: block; font-size: min(3.56cqw, 15px); font-weight: 700; overflow: hidden; text-overflow: ellipsis; } .tag span { display: block; font-size: min(3.3cqw, 14px); font-weight: 500; color: #d6ccba; } .tag.tight { font-stretch: 64%; }
+.room { position: absolute; font-size: min(3.3cqw, 14px); font-stretch: 88%; line-height: 1.2; color: #ffe3b0; white-space: nowrap; } .room b { font-weight: 600; } .room i { font-style: normal; font-weight: 500; color: #ecdbbf; margin-left: 4px; }
+.who { position: absolute; transform: translate(-50%, -50%); font-size: min(3.8cqw, 16px); font-weight: 700; font-stretch: 90%; color: #2a2118; white-space: nowrap; }
+</style>
+</head>
+<body>
+<nav aria-label="Pages">
+  <p class="brand">Compute</p>
+  <a href="#overview"><svg viewBox="0 0 24 24"><path d="M4 4h7v9H4zM13 4h7v5h-7zM13 12h7v8h-7zM4 16h7v4H4z"/></svg>Overview</a>
+  <a href="#machines"><svg viewBox="0 0 24 24"><path d="M4 4h16v7H4zM4 13h16v7H4zM8 7.5h.01M8 16.5h.01M12 7.5h5M12 16.5h5"/></svg>Machines</a>
+  <a href="#gate"><svg viewBox="0 0 24 24"><path d="M4 21V5M20 21V5M4 8h16M4 17h16M9 8v9M15 8v9"/></svg>Gate</a>
+  <a href="#usage"><svg viewBox="0 0 24 24"><path d="M4 20h16M6.5 20v-6M12 20V5M17.500 20v-9"/></svg>Usage</a>
+  <a href="#workshop"><svg viewBox="0 0 24 24"><path d="M12 3l8 4.500v9L12 21l-8-4.500v-9zM4 7.500l8 4.500 8-4.500M12 12v9"/></svg>Workshop</a>
+</nav>
+<main>
+  <header><h1 id="title">Overview</h1><p id="fresh"></p></header>
+  <p id="trouble" role="status" hidden></p>
+
+  <div data-tab="overview" class="stack">
+    <section class="card tiles" id="tiles" aria-label="Now"></section>
+    <section id="homeNow" aria-label="Your machines"></section>
+    <div class="stack two">
+      <section class="card" id="running"></section>
+      <section class="card" id="waiting"></section>
+    </div>
+    <div class="stack two">
+      <section class="card" id="onNow"></section>
+      <section class="card" id="accounts"></section>
+    </div>
+    <details id="sceneBox" class="card">
+      <summary><span>Factory drawing</span><small id="sceneNote"></small></summary>
+      <section id="scene" aria-label="Jobs now, drawn as a factory"></section>
+    </details>
+  </div>
+
+  <div data-tab="machines" class="stack" hidden>
+    <section id="homeBoxes" aria-label="Your machines"></section>
+    <section id="boxes" aria-label="Colab machines that are on"></section>
+    <section class="card" id="kinds"></section>
+  </div>
+
+  <div data-tab="gate" class="stack" hidden>
+    <section class="card tiles" id="gateTiles" aria-label="Last 24 hours"></section>
+    <section class="card" id="gateRuns"></section>
+    <section class="card" id="gateGroups"></section>
+  </div>
+
+  <div data-tab="usage" class="stack" hidden>
+    <section class="card" id="chart"></section>
+    <section class="card" id="onHours"></section>
+    <section class="card" id="waitDays"></section>
+    <section class="card" id="projects"></section>
+    <section class="card" id="recent"></section>
+    <section class="card" id="homeRecent"></section>
+  </div>
+
+  <div data-tab="workshop" hidden>
+    <div class="hide" id="plain"><p id="total"></p><p id="burn"></p></div>
+    <div id="shop"></div>
+  </div>
+</main>
+<div id="tip" role="status" hidden></div>
+<div id="zoomModal" class="modal-bg" role="dialog" aria-modal="true" aria-label="Machine details" hidden><div id="zoomBody" class="modal-shell"></div></div>
+<script>
+'use strict'
+const $ = s => document.querySelector(s)
+const el = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids.filter(k => k != null && k !== false)); return e }
+const num = (n, d = 2) => n.toLocaleString('en-CA', { minimumFractionDigits: d, maximumFractionDigits: d })
+const short = n => n.toLocaleString('en-CA', { maximumFractionDigits: 2 })
+const tiny = n => n > 0 && n < .01 ? '<\u00a00.01' : num(n)
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`
+const sameDay = (a, b) => a.toDateString() === b.toDateString()
+const clock = d => d.toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit', hour12: true }).replace('a.m.', 'AM').replace('p.m.', 'PM').replace(' ', '\u00a0')
+const when = ts => { const d = new Date(ts * 1000); return sameDay(d, new Date()) ? clock(d) : `${d.toLocaleDateString('en-CA', { month: 'short', day: 'numeric' })}, ${clock(d)}` }
+const lasting = h => h < 1 ? 'under an hour' : h < 48 ? `about ${plural(Math.round(h), 'hour')}` : `about ${plural(Math.round(h / 24), 'day')}`
+const span = s => s < 60 ? `${Math.max(0, Math.round(s))} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`
+const cap = s => s[0].toUpperCase() + s.slice(1)
+
+let S = null, skew = 0            // skew: this phone's clock against the server's
+const nowS = () => Date.now() / 1000 - skew
+const since = t => { const e = el('span'); e.dataset.since = t; e.textContent = span(nowS() - t); return e }      // counts up by itself
+const account = id => S.accounts.find(a => a.id === id)
+const kindOf = id => S.kinds.find(k => k.id === id)
+const dot = id => { const d = el('span', 'dot'); d.style.background = `var(--${id})`; return d }
+const known = a => a.balance != null
+const KIND_OF_WORK = { check: 'Checks', pictures: 'Screenshots', script: 'Script', job: 'Job' }
+const about = (k, v, unit) => v == null ? 'Not measured' : `${k.est ? 'about ' : ''}${v}${unit}`
+const badge = j => j.prio === 'high' ? el('span', 'prio high', 'High') : j.prio === 'background' ? el('span', 'prio background', 'Background') : null      // normal stays quiet
+const gb = n => short(n) + '\u00a0GB'
+const memOf = j => j.gb > 1 ? `, ${gb(j.gb)} of GPU memory` : ''
+const title = j => j.title
+const also = j => [j.detail, j.area].filter(Boolean).join(' \u00b7 ')      // what this one does when the title is its chat, and its project (jobnames.py)
+
+/* Morph matching DOM nodes in place so stepped bar updates and live machine animations keep state on 1 s updates. */
+function patchNode(cur, next) {
+  if (cur.nodeType !== next.nodeType) return cur.replaceWith(next)
+  if (cur.nodeType === 3) { if (cur.nodeValue !== next.nodeValue) cur.nodeValue = next.nodeValue; return }
+  if (cur.nodeType !== 1 || cur.tagName !== next.tagName || cur.namespaceURI !== next.namespaceURI) return cur.replaceWith(next)
+  if ((cur.dataset?.k || '') !== (next.dataset?.k || '')) return cur.replaceWith(next)
+  // Keep details open state untouched and avoid morphing across different interactive controls
+  if (cur.tagName === 'DETAILS' || cur.tagName === 'BUTTON' || cur.tagName === 'A') {
+    if (cur.textContent !== next.textContent || cur.className !== next.className) return cur.replaceWith(next)
+    return
+  }
+  const keepTx = cur.hasAttribute('data-ma')
+  for (const a of [...cur.attributes]) {
+    if (keepTx && (a.name === 'transform' || a.name === 'style')) continue
+    if (!next.hasAttribute(a.name)) cur.removeAttribute(a.name)
+  }
+  for (const a of [...next.attributes]) {
+    if (keepTx && (a.name === 'transform' || a.name === 'style')) continue
+    if (cur.getAttribute(a.name) !== a.value) cur.setAttribute(a.name, a.value)
+  }
+  if (cur.dataset?.ma === 'sm') return
+  patchChildren(cur, [...next.childNodes])
+}
+function patchChildren(parent, nextNodes) {
+  const cur = [...parent.childNodes]
+  if (cur.length === nextNodes.length) {
+    for (let i = 0; i < cur.length; i++) patchNode(cur[i], nextNodes[i])
+  } else {
+    parent.replaceChildren(...nextNodes)
+  }
+}
+
+/* Each part is drawn again only when its own data changed, so nothing jumps and an open row stays open. */
+const drawn = new Map()
+function put(id, data, build, force) {
+  const box = $('#' + id); if (box.closest('[data-tab][hidden]')) return          // a tab nobody looks at is drawn when it opens
+  const sig = JSON.stringify(data); if (!force && drawn.get(id) === sig) return
+  drawn.set(id, sig); const k = box.contains(document.activeElement) && document.activeElement.dataset.k
+  patchChildren(box, build().filter(Boolean)); if (k) box.querySelector(`[data-k="${CSS.escape(k)}"]`)?.focus({ preventScroll: true })
+}
+const head = (t, note) => el('div', 'head', el('h2', '', t), note && (note.nodeType ? note : el('span', 'soft', note)))
+const opened = new Set()
+function limited(key, list, n, row, redraw) {      // the first n, and a button for the rest
+  const all = opened.has(key) || list.length <= n + 1, out = (all ? list : list.slice(0, n)).map(row)
+  if (list.length > n + 1) { const b = el('button', 'more', all ? 'Show fewer' : `Show ${list.length - n} more`); b.dataset.k = key; b.onclick = () => { all ? opened.delete(key) : opened.add(key); redraw() }; return [out, b] }
+  return [out, null]
+}
+
+/* ---------- overview ---------- */
+const cli = () => S.accounts.filter(a => !a.slow)
+const today = () => S.days.find(d => sameDay(new Date(d.day + 'T12:00'), new Date(nowS() * 1000)))
+const homes = () => S.home?.machines || []
+const homeOf = id => homes().find(m => m.id === id)
+const homeRunning = () => homes().flatMap(m => m.running.map(j => ({ ...j, home: true })))
+const homeWaiting = () => homes().flatMap(m => m.waiting.map(j => ({ ...j, home: true })))
+const doing = j => also(j) || KIND_OF_WORK[j.what]
+const homeJobTitle = title
+const homeLaneNote = j => j.lane === 'pool' ? (j.slot ? `pool slot ${j.slot}` : 'pool') : j.lane === 'offload' ? 'offloaded batch' : j.lane === 'big' ? 'big lane' : ''
+const homeState = m => {
+  if (m.online === null || m.online === undefined) return { cls: 'off', text: m.checking ? 'Checking\u2026' : 'Not checked yet' }
+  if (!m.online) return { cls: 'off', text: m.id === 'pc' ? 'Off or asleep' : 'Asleep or away' }
+  if (m.gaming) return { cls: 'warn', text: 'Game on' }
+  return { cls: 'on', text: m.id === 'server' ? 'Online' : m.stale ? `Online at ${when(m.ts)}` : 'Ready' }
+}
+
+function tiles() {
+  const read = cli().filter(known), old = read.filter(a => a.stale), rate = read.reduce((s, a) => s + a.rate, 0), day = today()
+  const asOf = old.length ? `As of ${when(Math.min(...old.map(a => a.ts)))}` : null, some = read.length < cli().length
+  const hr = homeRunning(), hw = homeWaiting(), allR = S.running.length + hr.length, allW = S.waiting.length + hw.length
+  const cBoxes = new Set(S.running.map(j => j.box)).size, hBoxes = new Set(hr.map(j => j.machine)).size
+  const runSub = !allR ? 'Nothing right now' : hr.length && S.running.length ? `${S.running.length} Colab, ${hr.length} at home` : hr.length ? `at home on ${plural(hBoxes, 'machine')}` : `on ${plural(cBoxes, 'Colab machine')}`
+  const oldestW = allW ? Math.min(...S.waiting.map(j => j.since), ...hw.map(j => j.since)) : null
+  const tile = (name, value, ...sub) => el('div', 'tile', el('p', '', name), el('b', '', value), el('p', '', ...sub))
+  put('tiles', [S.running.length, hr.length, cBoxes, hBoxes, S.waiting.length, hw.length, oldestW, read.map(a => [a.balance, a.rate, a.stale, a.stale && a.ts]), day && day.used], () => [
+    tile('Jobs running', String(allR), runSub),
+    tile('Jobs waiting', String(allW), ...(allW ? ['Longest: ', since(oldestW)] : ['Nobody in line'])),
+    tile('Colab units / hr', !read.length ? '\u2013' : num(rate), !read.length ? 'Not known yet' : asOf || (some ? 'One account not known' : rate ? 'All accounts together' : 'Nothing is on')),
+    tile('Colab used today', day ? num(day.used) : read.length && !old.length && !some ? num(0) : '\u2013', asOf ? asOf : day || read.length ? 'Since midnight' : 'Not known yet')])
+}
+
+/* The drawing: the waiting list goes into the factory, each machine that is on is a belt with one crate per running job, finished jobs come out. */
+const NS = 'http://www.w3.org/2000/svg'
+const g = (tag, at, ...kids) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); e.append(...kids.filter(k => k != null)); return e }
+const cut = (t, n) => t.length > n ? t.slice(0, n - 1) + '\u2026' : t
+const shade = (tag, at) => g(tag, { ...at, fill: 'url(#dots)', stroke: 'none', transform: 'translate(7 7)' })
+const solid = (tag, at) => [shade(tag, at), g(tag, at)]
+const words = (x, y, size, t, more = {}) => g('text', { x, y, 'font-size': size, ...more }, t)
+const DEFS = () => g('defs', {}, g('pattern', { id: 'dots', width: 3, height: 3, patternUnits: 'userSpaceOnUse' }, g('circle', { cx: 1.5, cy: 1.5, r: .95, fill: '#282018', stroke: 'none' })),
+  g('marker', { id: 'tip-', viewBox: '0 0 10 10', refX: 6, refY: 5, markerWidth: 13, markerHeight: 13, markerUnits: 'userSpaceOnUse', orient: 'auto' }, g('path', { d: 'M0 0L10 5L0 10L2.5 5z', fill: '#282018', stroke: 'none' })))
+const INK = { stroke: 'var(--ink)', 'stroke-width': 2.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', fill: 'none' }
+
+/* Live machine drawings & job places: stepped ink-style motion driven by real load and jobs, transforms only. */
+const maHash = s => { let h = 2166136261 >>> 0; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0 } return h }
+const maJobId = j => j.info?.id != null ? `id:${j.info.id}` : `${j.box || j.machine || ''}:${j.title || j.name}:${Math.round((j.since || 0) * 10)}`
+const colabLoad = (m, k, isGpu) => {
+  const lv = m.live, busy = m.running?.length || 0
+  if (isGpu) {
+    if (lv && lv.gpu_pct != null) return Math.max(0, Math.min(100, Math.round(lv.gpu_pct)))
+    if (busy > 0 && !m.stale) return Math.min(100, Math.round(22 + 68 * busy / Math.max(1, k?.slots || 4)))
+    return 0
+  }
+  if (lv && lv.load != null) return Math.max(0, Math.min(100, Math.round(100 * lv.load / Math.max(1, lv.cores || k?.cores || 8))))
+  if (busy > 0 && !m.stale) return Math.min(100, Math.round(20 + 70 * busy / Math.max(1, k?.slots || 6)))
+  return 0
+}
+const homeLoad = m => {
+  if (!m.online) return 0
+  const cpu = m.load && m.load.length ? Math.round(100 * m.load[0] / Math.max(1, m.threads || m.cores || 10)) : (m.cpu_pct || 0)
+  const gpu = m.gpu_pct || 0
+  return Math.max(0, Math.min(100, Math.max(cpu, m.id === 'pc' ? gpu : 0)))
+}
+
+function picWrap(baseKids, overKids, attrs) {
+  const base = g('svg', { viewBox: '0 0 100 70', 'aria-hidden': 'true', ...INK }, DEFS(), ...baseKids)
+  const over = g('svg', { viewBox: '0 0 100 70', 'aria-hidden': 'true', class: 'ma-over', ...attrs, ...INK }, ...overKids)
+  return el('span', 'pic-wrap', base, over)
+}
+
+function machinePic(m, k, key) {
+  const gpu = m.kind !== 'DEFAULT', acct = m.account, load = colabLoad(m, k, gpu), busy = m.running?.length || 0
+  const fanBase = x => g('circle', { cx: x, cy: 33, r: 13, fill: 'var(--card)' })
+  const fanOver = (x, idx) => [
+    g('g', { transform: `translate(${x} 33)` },
+      g('g', { 'data-ma': `fan-${idx}` },
+        ...[0, 72, 144, 216, 288].map(a => g('path', { d: 'M0 0q6.2 -2.4 4.4 -10.4', 'stroke-width': 2.1, transform: `rotate(${a})` })),
+        g('circle', { cx: 0, cy: 0, r: 3.1, fill: 'var(--ink)' }),
+        g('circle', { cx: 1.3, cy: -1.1, r: .95, fill: 'var(--card)', stroke: 'none' }))),
+    g('g', { transform: `translate(${x} 9)` },
+      g('g', { 'data-ma': `ftick-${idx}` },
+        g('path', { d: 'M-6 0q6 -3.2 12 0', 'stroke-width': 1.6 }),
+        g('path', { d: 'M-3.5 -3.4q3.5 -2 7 0', 'stroke-width': 1.4 }))),
+  ]
+  const bayBase = y => [
+    g('rect', { x: 33, y, width: 32, height: 7, fill: 'var(--card)' }),
+    g('circle', { cx: 60.5, cy: y + 3.5, r: 1.9, fill: 'var(--track)', 'stroke-width': 1 }),
+  ]
+  const bayOver = (y, i) => [
+    g('g', { transform: `translate(35.5 ${y + 3.5})` }, g('g', { 'data-ma': `slot-${i}` }, g('path', { d: 'M0 0h15', 'stroke-width': 1.9 }))),
+    g('g', { transform: `translate(60.5 ${y + 3.5})` }, g('g', { 'data-ma': `led-${i}` }, g('circle', { cx: 0, cy: 0, r: 1.9, fill: load >= 80 ? 'var(--brick)' : 'var(--mustard)', 'stroke-width': 1 }))),
+  ]
+  const baseKids = gpu
+    ? [...solid('rect', { x: 6, y: 12, width: 84, height: 42, rx: 3, fill: `var(--${acct})` }),
+       g('path', { d: 'M6 6v54' }),
+       g('path', { d: 'M22 54v6h38v-6', fill: 'var(--mustard)' }),
+       g('circle', { cx: 83.5, cy: 18, r: 2, fill: 'var(--card)', 'stroke-width': 1.4 }),
+       fanBase(29), fanBase(66)]
+    : [...solid('rect', { x: 26, y: 6, width: 46, height: 54, rx: 3, fill: `var(--${acct})` }),
+       ...bayBase(13), ...bayBase(25),
+       g('circle', { cx: 37, cy: 50, r: 3.3, fill: 'var(--olive)' }),
+       g('circle', { cx: 37, cy: 40.5, r: 2.2, fill: 'var(--card)', 'stroke-width': 1.6 })]
+  const overKids = gpu
+    ? [g('g', { transform: 'translate(83.5 18)' }, g('g', { 'data-ma': 'gled' }, g('circle', { cx: 0, cy: 0, r: 2, fill: load >= 85 ? 'var(--brick)' : 'var(--olive)', 'stroke-width': 1.4 }))),
+       ...fanOver(29, 0), ...fanOver(66, 1)]
+    : [...bayOver(13, 0), ...bayOver(25, 1),
+       g('g', { transform: 'translate(37 40.5)' }, g('g', { 'data-ma': 'led-2' }, g('circle', { cx: 0, cy: 0, r: 2.2, fill: load >= 80 ? 'var(--brick)' : 'var(--mustard)', 'stroke-width': 1.6 }))),
+       g('g', { transform: 'translate(47 43)' }, g('g', { 'data-ma': 'slot-2' }, g('path', { d: 'M0 0h15' }))),
+       g('g', { transform: 'translate(47 50)' }, g('g', { 'data-ma': 'slot-3' }, g('path', { d: 'M0 0h15' })))]
+  return picWrap(baseKids, overKids, { 'data-ma-root': gpu ? 'gpu' : 'cpu', 'data-ma-key': key, 'data-ma-load': String(load), 'data-ma-busy': String(busy), 'data-ma-on': '1' })
+}
+
+function homePic(m, key) {
+  const id = m.id, gaming = Boolean(m.online && m.gaming), online = m.online, busy = online ? (m.running?.length || 0) : 0, load = homeLoad(m)
+  const fill = online === false ? 'var(--track)' : gaming ? 'var(--mustard)' : id === 'server' ? 'var(--slate)' : id === 'pc' ? 'var(--clay)' : 'var(--olive)'
+  const mode = online === false ? 'sleep' : online == null ? 'unknown' : gaming ? 'game' : busy > 0 ? 'code' : 'idle'
+  const scrFill = online === false ? '#3b332c' : online == null ? 'var(--track)' : 'var(--card)'
+  const codeLines = (x, ys, lens) => g('g', { 'data-ma': 'm-code' },
+    ...ys.map((y, i) => g('g', { transform: `translate(${x + (i === 1 || i === 2 ? 4 : 0)} ${y})` },
+      g('g', { 'data-ma': `code-${i}` }, g('path', { d: `M0 0h${lens[i]}`, stroke: i === 1 ? 'var(--olive)' : i === 3 ? 'var(--clay)' : 'var(--ink)', 'stroke-width': 2 })))),
+    g('g', { transform: `translate(${x} ${ys[0]})` }, g('g', { 'data-ma': 'tcur' }, g('rect', { x: 0, y: -2.2, width: 2.2, height: 4.4, fill: 'var(--ink)', stroke: 'none' }))))
+  const idleCur = (x, y) => g('g', { 'data-ma': 'm-idle' },
+    g('path', { d: `M${x} ${y - 2.3}l3.2 2.4l-3.2 2.4`, 'stroke-width': 1.8 }),
+    g('g', { transform: `translate(${x + 5.5} ${y - 2.6})` }, g('g', { 'data-ma': 'icur' }, g('rect', { x: 0, y: 0, width: 3.2, height: 5.2, fill: 'var(--ink)', stroke: 'none' }))))
+  const sleepZ = (x0, y0) => g('g', { 'data-ma': 'm-sleep' },
+    g('g', { transform: `translate(${x0} ${y0})` }, g('g', { 'data-ma': 'zzz-0' }, g('path', { d: 'M-2.4 -2.4h4.8l-4.8 4.8h4.8', stroke: 'var(--card)', 'stroke-width': 1.6 }))),
+    g('g', { transform: `translate(${x0 + 8} ${y0 - 8})` }, g('g', { 'data-ma': 'zzz-1' }, g('path', { d: 'M-2.9 -2.9h5.8l-5.8 5.8h5.8', stroke: 'var(--card)', 'stroke-width': 1.7 }))),
+    g('g', { transform: `translate(${x0 + 16} ${y0 - 24})` }, g('g', { 'data-ma': 'zzz-2' }, g('path', { d: 'M-3.3 -3.3h6.6l-6.6 6.6h6.6', stroke: 'var(--ink)', 'stroke-width': 1.8 }))))
+  const srvBase = y => [
+    g('rect', { x: 31, y, width: 38, height: 7, fill: 'var(--card)' }),
+    g('circle', { cx: 64.5, cy: y + 3.5, r: 1.9, fill: 'var(--track)', 'stroke-width': 1 }),
+  ]
+  const srvOver = (y, i) => [
+    g('g', { transform: `translate(34 ${y + 3.5})` }, g('g', { 'data-ma': `slot-${i}` }, g('path', { d: 'M0 0h19', 'stroke-width': 1.9 }))),
+    g('g', { transform: `translate(64.5 ${y + 3.5})` }, g('g', { 'data-ma': `led-${i}` }, g('circle', { cx: 0, cy: 0, r: 1.9, fill: load >= 80 ? 'var(--brick)' : 'var(--mustard)', 'stroke-width': 1 }))),
+  ]
+  const baseKids = id === 'server'
+    ? [...solid('rect', { x: 24, y: 6, width: 52, height: 56, rx: 3, fill }),
+       ...srvBase(14), ...srvBase(26), ...srvBase(38),
+       g('circle', { cx: 35, cy: 53, r: 3.2, fill: online ? 'var(--olive)' : 'var(--track)' }),
+       g('circle', { cx: 45, cy: 53, r: 3.2, fill: 'var(--card)' })]
+    : id === 'pc'
+    ? [...solid('rect', { x: 8, y: 10, width: 56, height: 38, rx: 3, fill }),
+       g('rect', { x: 14, y: 16, width: 44, height: 26, fill: scrFill }),
+       g('path', { d: 'M30 48v9M22 57h28' }),
+       ...solid('rect', { x: 70, y: 14, width: 22, height: 44, rx: 2, fill }),
+       g('circle', { cx: 77, cy: 22, r: 2.5, fill: online === false ? 'var(--track)' : gaming ? 'var(--brick)' : online ? 'var(--olive)' : 'var(--track)', 'stroke-width': 1.8 }),
+       g('circle', { cx: 85.5, cy: 22, r: 1.7, fill: 'var(--card)', 'stroke-width': 1.2 }),
+       g('path', { d: 'M75 30h12', 'stroke-width': 1.8 }),
+       g('circle', { cx: 81, cy: 44.5, r: 7.4, fill: 'var(--card)', 'stroke-width': 1.8 })]
+    : [...solid('rect', { x: 16, y: 10, width: 68, height: 40, rx: 3, fill }),
+       g('rect', { x: 22, y: 16, width: 56, height: 28, fill: scrFill }),
+       ...solid('path', { d: 'M6 50h88l-5 9H11z', fill: 'var(--track)' }),
+       g('path', { d: 'M42 54h16' })]
+  const overKids = id === 'server'
+    ? [...srvOver(14, 0), ...srvOver(26, 1), ...srvOver(38, 2),
+       g('g', { transform: 'translate(45 53)' }, g('g', { 'data-ma': 'led-3' }, g('circle', { cx: 0, cy: 0, r: 3.2, fill: load >= 80 ? 'var(--brick)' : 'var(--mustard)' }))),
+       g('g', { transform: 'translate(55 53)' }, g('g', { 'data-ma': 'slot-3' }, g('path', { d: 'M0 0h14' })))]
+    : id === 'pc'
+    ? [codeLines(18, [21.5, 26.5, 31.5, 36.5], [22, 26, 17, 24]),
+       idleCur(19, 25),
+       g('g', { 'data-ma': 'm-game' },
+         g('g', { transform: 'translate(36 29)' },
+           g('g', { 'data-ma': 'xhair' },
+             g('circle', { cx: 0, cy: 0, r: 6.4, stroke: 'var(--brick)', 'stroke-width': 1.8 }),
+             g('path', { d: 'M-9.5 0h3.5M6 0h3.5M0 -9.5v3.5M0 6v3.5', stroke: 'var(--brick)', 'stroke-width': 1.8 }),
+             g('circle', { cx: 0, cy: 0, r: 1.4, fill: 'var(--brick)', stroke: 'none' })))),
+       sleepZ(38, 32),
+       g('g', { transform: 'translate(85.5 22)' }, g('g', { 'data-ma': 'led-0' }, g('circle', { cx: 0, cy: 0, r: 1.7, fill: gaming || load >= 80 ? 'var(--brick)' : 'var(--mustard)', 'stroke-width': 1.2 }))),
+       g('g', { transform: 'translate(81 44.5)' },
+         g('g', { 'data-ma': 'fan-0' },
+           ...[0, 72, 144, 216, 288].map(a => g('path', { d: 'M0 0q3.5 -1.4 2.5 -5.8', 'stroke-width': 1.6, transform: `rotate(${a})` })),
+           g('circle', { cx: 0, cy: 0, r: 1.8, fill: 'var(--ink)' }),
+           g('circle', { cx: .7, cy: -.6, r: .6, fill: 'var(--card)', stroke: 'none' })))]
+    : [codeLines(27, [22, 27, 32, 37], [30, 34, 22, 28]),
+       idleCur(28, 26),
+       sleepZ(50, 32)]
+  return picWrap(baseKids, overKids, { 'data-ma-root': id, 'data-ma-key': key, 'data-ma-load': String(load), 'data-ma-busy': String(busy), 'data-ma-on': online ? '1' : '0', 'data-ma-mode': mode })
+}
+
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+const machineAnim = (() => {
+  const SLOT_DUR = 420, HATCH_PERIOD = 10
+  const easeOut = p => 1 - (1 - p) ** 3, settle = p => { const q = Math.min(1, Math.max(0, p)) - 1; return 1 + 2.2 * q ** 3 + 1.2 * q ** 2 }   // settle goes a touch past the end and comes back
+  const near = (from, to, dt) => Math.abs(to - from) < .02 ? to : from + (to - from) * (1 - Math.exp(-dt * 11))
+  const mState = new Map()      // machine key -> persistent continuous phase/angle/slot-event state
+  const tracked = new Set()     // currently observed DOM roots
+  const visible = new Set()     // roots currently intersecting viewport
+  const cache = new WeakMap()   // root -> { ma: Map<name, el>, cells: [{fill, hatch}] }
+  let raf = 0, lastT = 0, frames = 0
+
+  const stateOf = key => {
+    let st = mState.get(key)
+    if (!st) {
+      const h = maHash(key)
+      st = {
+        h,
+        a0: h % 360,
+        a1: (h + 137) % 360,
+        spd: 0.94 + ((h >>> 8) % 13) * 0.01,
+        hatch: ((h >>> 4) % 8) * 1.25,
+        codeStep: (h >>> 6) % 20,
+        codeAcc: 0,
+        blinkAcc: (h >>> 10) % 500,
+        blinkIdx: (h >>> 3) % 64,
+        slotShiftAcc: (h >>> 14) % 400,
+        slotShiftIdx: 0,
+        xhairAcc: 0,
+        xhairIdx: (h >>> 5) % 4,
+        zzzAcc: (h >>> 7) % 600,
+        zzzStep: (h >>> 9) % 4,
+        curAcc: (h >>> 11) % 500,
+        curOn: true,
+        slotX: [0, 0, 0, 0], gx: 0, gy: 0,
+        slotInit: false,
+        prevBusy: 0,
+        prevJids: [],
+        prevAcct: '',
+        slotFx: new Map(), // slot index -> { kind: 'drop'|'exit', t0, acct }
+      }
+      mState.set(key, st)
+    }
+    return st
+  }
+
+  const io = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(entries => {
+    for (const e of entries) {
+      if (e.isIntersecting) visible.add(e.target)
+      else visible.delete(e.target)
+    }
+    schedule()
+  }, { threshold: 0.01 }) : null
+
+  const setTx = (el, tx) => {
+    if (!el || el._maTx === tx) return
+    el._maTx = tx
+    if (el.namespaceURI === NS) el.setAttribute('transform', tx)
+    else el.style.transform = tx
+  }
+  const cacheOf = root => {
+    let c = cache.get(root)
+    if (!c) {
+      if (root.dataset.maRoot === 'slots') {
+        c = { cells: [...root.children].map(li => ({ fill: li.firstElementChild, hatch: li.firstElementChild && li.firstElementChild.firstElementChild, mark: li.firstElementChild && li.firstElementChild.children[1] })) }
+      } else {
+        const ma = new Map()
+        for (const n of root.querySelectorAll('[data-ma]')) ma.set(n.dataset.ma, n)
+        c = { ma }
+      }
+      cache.set(root, c)
+    }
+    return c
+  }
+
+  const inView = el => el.isConnected && el._maShown && (!io || visible.has(el))
+
+  const isActive = (el, now) => {
+    const kind = el.dataset.maRoot
+    const load = Number(el.dataset.maLoad || 0)
+    const busy = Number(el.dataset.maBusy || 0)
+    const on = el.dataset.maOn === '1'
+    if (kind === 'gpu') return load > 0
+    if (kind === 'cpu' || kind === 'server') return on && (load > 0 || busy > 0)
+    if (kind === 'pc') {
+      const mode = el.dataset.maMode
+      return mode === 'code' || mode === 'game' || mode === 'idle' || mode === 'sleep' || load > 0
+    }
+    if (kind === 'mac') {
+      const mode = el.dataset.maMode
+      return mode === 'code' || mode === 'idle' || mode === 'sleep'
+    }
+    if (kind === 'slots') {
+      if (Number(el.dataset.slotBusy || 0) > 0) return true
+      if (jobAnim.slotLingers(el.dataset.slotMkey || '').length > 0) return true
+      const st = mState.get(el.dataset.slotKey)
+      if (st && st.slotFx.size) {
+        for (const fx of st.slotFx.values()) if (now - fx.t0 < SLOT_DUR + 80) return true
+      }
+      return false
+    }
+    return false
+  }
+
+  const paintPic = (el, st, dt, now, isStatic) => {
+    const { ma } = cacheOf(el)
+    const kind = el.dataset.maRoot
+    const load = Number(el.dataset.maLoad || 0)
+    const busy = Number(el.dataset.maBusy || 0)
+    const on = el.dataset.maOn === '1'
+    const mode = el.dataset.maMode || ''
+
+    if (kind === 'gpu') {
+      const f0 = ma.get('fan-0'), f1 = ma.get('fan-1')
+      const t0 = ma.get('ftick-0'), t1 = ma.get('ftick-1'), led = ma.get('gled')
+      if (!isStatic && load > 0) {
+        // Under 36 degrees a frame, or five blades look as if they turn backwards
+        const rate = (50 + 3.4 * load) * st.spd
+        st.a0 = (st.a0 + rate * dt) % 360
+        st.a1 = (st.a1 + rate * 0.96 * dt) % 360
+      }
+      const q0 = isStatic ? 0 : st.a0.toFixed(1)
+      const q1 = isStatic ? 36 : st.a1.toFixed(1)
+      setTx(f0, `rotate(${q0})`)
+      setTx(f1, `rotate(${q1})`)
+      setTx(led, load > 0 ? 'scale(1)' : 'scale(0)')
+      const showTicks = !isStatic && load >= 65
+      const w = Math.sin(now / 140 + st.h % 6), tick = x => `translate(0 ${(-.5 - x).toFixed(2)}) scale(${(.96 + x * .04).toFixed(3)})`
+      setTx(t0, showTicks ? tick(w) : 'scale(0)')
+      setTx(t1, showTicks ? tick(-w) : 'scale(0)')
+      return
+    }
+
+    if (kind === 'cpu' || kind === 'server') {
+      const ledCount = kind === 'server' ? 4 : 3
+      const slotCount = 4
+      if (!isStatic && on && load > 0) {
+        const blinkStep = Math.max(135, 580 - load * 4.4) * st.spd
+        st.blinkAcc += dt * 1000
+        if (st.blinkAcc >= blinkStep) { st.blinkAcc %= blinkStep; st.blinkIdx = (st.blinkIdx + 1) & 255 }
+      }
+      if (!isStatic && on && busy > 0) {
+        const shiftStep = Math.max(250, 620 - busy * 70) * st.spd
+        st.slotShiftAcc += dt * 1000
+        if (st.slotShiftAcc >= shiftStep) { st.slotShiftAcc %= shiftStep; st.slotShiftIdx = (st.slotShiftIdx + 1) & 63 }
+      }
+      for (let i = 0; i < ledCount; i++) {
+        const led = ma.get(`led-${i}`)
+        if (!on || load <= 0) { setTx(led, 'scale(0)'); continue }
+        if (isStatic) {
+          setTx(led, (i === 0 && load >= 15) || (i === 1 && load >= 55) ? 'scale(1)' : 'scale(0)')
+          continue
+        }
+        const mix = Math.imul((st.blinkIdx + i * 17 + (st.h & 63)) ^ 0x5bd1e995, 0x27d4eb2d) >>> 0
+        const prob = 14 + Math.round(load * 0.72) + (i === ledCount - 1 ? 10 : 0)
+        setTx(led, (mix % 100) < prob ? 'scale(1)' : 'scale(0)')
+      }
+      for (let i = 0; i < slotCount; i++) {
+        const sl = ma.get(`slot-${i}`)
+        const activeTray = i < Math.min(busy, kind === 'server' ? 3 : 2) || i >= (kind === 'server' ? 3 : 2)
+        if (isStatic || !on || busy <= 0 || !activeTray) { st.slotX[i] = 0; setTx(sl, 'translate(0 0)'); continue }
+        const pat = [0, 2.5, 4.5, 2.5, 0, -1.5, 1.5, 0]
+        const dx = pat[(st.slotShiftIdx + i * 3 + (st.h & 7)) % pat.length]
+        st.slotX[i] = near(st.slotX[i], dx, dt)
+        setTx(sl, `translate(${st.slotX[i].toFixed(2)} 0)`)
+      }
+      return
+    }
+
+    if (kind === 'pc' || kind === 'mac') {
+      setTx(ma.get('m-code'), mode === 'code' ? 'scale(1)' : 'scale(0)')
+      setTx(ma.get('m-idle'), mode === 'idle' ? 'scale(1)' : 'scale(0)')
+      setTx(ma.get('m-sleep'), mode === 'sleep' ? 'scale(1)' : 'scale(0)')
+      if (kind === 'pc') setTx(ma.get('m-game'), mode === 'game' ? 'scale(1)' : 'scale(0)')
+
+      if (mode === 'code') {
+        const lens = kind === 'pc' ? [22, 26, 17, 24] : [30, 34, 22, 28]
+        const ys = [0, 5, 10, 15]
+        const totalSteps = 22, stepMs = Math.max(135, 220 - busy * 20) * st.spd
+        if (!isStatic) {
+          st.codeAcc += dt * 1000
+          if (st.codeAcc >= stepMs) { st.codeAcc %= stepMs; st.codeStep = (st.codeStep + 1) % totalSteps }
+        }
+        const s = isStatic ? 16 : st.codeStep + Math.min(1, st.codeAcc / stepMs)
+        let curLine = 0, curFrac = 0, showCur = !isStatic && s < 20
+        for (let i = 0; i < 4; i++) {
+          let frac = 0
+          if (s >= 20) frac = 0
+          else if (s >= (i + 1) * 4) frac = 1
+          else if (s >= i * 4) { frac = (s - i * 4) / 4; curLine = i; curFrac = frac }
+          if (s >= 16 && s < 20) { curLine = 3; curFrac = 1 }
+          setTx(ma.get(`code-${i}`), `scale(${frac.toFixed(3)} 1)`)
+        }
+        const indent = (curLine === 1 || curLine === 2) ? 4 : 0
+        setTx(ma.get('tcur'), showCur ? `translate(${(indent + lens[curLine] * curFrac + 1.2).toFixed(2)} ${ys[curLine]})` : 'scale(0)')
+      } else if (mode === 'idle') {
+        if (!isStatic) {
+          st.curAcc += dt * 1000
+          if (st.curAcc >= 580) { st.curAcc %= 580; st.curOn = !st.curOn }
+        }
+        setTx(ma.get('icur'), (isStatic || st.curOn) ? 'scale(1)' : 'scale(0)')
+      } else if (mode === 'game' && kind === 'pc') {
+        const pts = [[-5, -2], [6, -3], [4, 3], [-6, 2], [0, 0]]
+        if (!isStatic) {
+          st.xhairAcc += dt * 1000
+          if (st.xhairAcc >= 680) { st.xhairAcc %= 680; st.xhairIdx = (st.xhairIdx + 1) % pts.length }
+        }
+        const [gx, gy] = isStatic ? [0, 0] : pts[st.xhairIdx]
+        st.gx = isStatic ? 0 : near(st.gx, gx, dt); st.gy = isStatic ? 0 : near(st.gy, gy, dt)
+        const pulse = isStatic ? 0 : .12 * Math.max(0, 1 - Math.abs(st.xhairAcc - 330) / 120)
+        setTx(ma.get('xhair'), `translate(${st.gx.toFixed(2)} ${st.gy.toFixed(2)}) scale(${(1 - pulse).toFixed(3)})`)
+      } else if (mode === 'sleep') {
+        if (!isStatic) {
+          st.zzzAcc += dt * 1000
+          if (st.zzzAcc >= 560) { st.zzzAcc %= 560; st.zzzStep = (st.zzzStep + 1) % 6 }
+        }
+        for (let i = 0; i < 3; i++) {
+          const z = ma.get(`zzz-${i}`)
+          if (isStatic) { setTx(z, 'translate(0 0) scale(1)'); continue }
+          const p = (st.zzzStep + Math.min(1, st.zzzAcc / 560) + i * 2) % 6
+          const show = p < 4
+          setTx(z, show ? `translate(${(p * 1.4).toFixed(2)} ${(-p * 1.8).toFixed(2)}) scale(${((0.75 + p * 0.1) * Math.min(1, p * 4, (4 - p) * 4)).toFixed(3)})` : 'scale(0)')
+        }
+      }
+
+      if (kind === 'pc') {
+        const fan = ma.get('fan-0'), led = ma.get('led-0')
+        if (!isStatic && on && load > 0) {
+          st.a0 = (st.a0 + (50 + 3.4 * load) * st.spd * dt) % 360
+          const blinkStep = Math.max(200, 580 - load * 3.8) * st.spd
+          st.blinkAcc += dt * 1000
+          if (st.blinkAcc >= blinkStep) { st.blinkAcc %= blinkStep; st.blinkIdx = (st.blinkIdx + 1) & 255 }
+        }
+        const q = isStatic || !on ? 0 : st.a0.toFixed(1)
+        setTx(fan, `rotate(${q})`)
+        if (!on || load <= 3) setTx(led, 'scale(0)')
+        else if (isStatic) setTx(led, load >= 15 ? 'scale(1)' : 'scale(0)')
+        else {
+          const mix = Math.imul((st.blinkIdx + (st.h & 63)) ^ 0x5bd1e995, 0x27d4eb2d) >>> 0
+          setTx(led, (mix % 100) < (18 + Math.round(load * 0.7)) ? 'scale(1)' : 'scale(0)')
+        }
+      }
+    }
+  }
+
+  const paintSlots = (el, st, dt, now, isStatic) => {
+    const busy = Number(el.dataset.slotBusy || 0)
+    const acct = el.dataset.slotAcct || 'primary'
+    if (!isStatic && busy > 0) {
+      st.hatch = (st.hatch + 9 * st.spd * dt) % HATCH_PERIOD
+    }
+    const hx = isStatic ? 0 : st.hatch.toFixed(2)
+    const { cells } = cacheOf(el)
+    const lingers = jobAnim.slotLingers(el.dataset.slotMkey || '')
+    for (let i = 0; i < cells.length; i++) {
+      const { fill, hatch, mark } = cells[i]
+      if (!fill) continue
+      const fx = !isStatic && st.slotFx.get(i)
+      const filled = i < busy
+      const linger = !filled ? lingers[i - busy] : null
+      if (linger) {
+        const bg = linger.phase === 'flying' || linger.phase === 'landed' || linger.phase === 'pending'
+          ? acct
+          : linger.outcome === 'ok' ? 'olive' : linger.outcome === 'fail' ? 'brick' : linger.outcome === 'stop' ? 'track' : acct
+        if (fill._maBg !== bg) { fill._maBg = bg; fill.style.background = `var(--${bg})` }
+        const showHatch = linger.phase === 'flying' || linger.phase === 'landed'
+        if (hatch) hatch.style.display = showHatch ? '' : 'none'
+        const mk = linger.phase === 'result' || linger.phase === 'exit1' || linger.phase === 'exit2'
+          ? (linger.outcome === 'ok' ? 'ok' : linger.outcome === 'fail' ? 'fail' : '') : ''
+        if (mark && (mark._maMk !== mk || (mk && !mark.firstChild))) {
+          mark._maMk = mk
+          mark.replaceChildren(...(mk === 'ok'
+            ? [g('svg', { viewBox: '0 0 12 12', fill: 'none', stroke: 'var(--card)', 'stroke-width': 2.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g('path', { d: 'M2.2 6.4l2.5 2.6l5.1 -5.6' }))]
+            : mk === 'fail'
+            ? [g('svg', { viewBox: '0 0 12 12', fill: 'none', stroke: 'var(--card)', 'stroke-width': 2.2, 'stroke-linecap': 'round' }, g('path', { d: 'M3 3l6 6M9 3l-6 6' }))]
+            : []))
+        }
+        if (isStatic) {
+          setTx(fill, 'translate3d(0, 0, 0)')
+        } else if (linger.phase === 'flying') {
+          setTx(fill, 'translate3d(0, -105%, 0)')
+        } else if (linger.phase === 'landed') {
+          setTx(fill, `translate3d(0, ${(105 * (settle((now - linger.t0) / 280) - 1)).toFixed(1)}%, 0)`)
+        } else if (linger.phase === 'exit1' || linger.phase === 'exit2') {
+          const xp = Math.min(1, (now - linger.t0) / 120) / 2 + (linger.phase === 'exit2' ? .5 : 0)
+          setTx(fill, `translate3d(${(115 * xp).toFixed(1)}%, 0, 0)`)
+        } else {
+          setTx(fill, 'translate3d(0, 0, 0)')
+        }
+        if (showHatch) setTx(hatch, `translate3d(${hx}px, 0, 0)`)
+        continue
+      }
+      if (hatch && hatch.style.display === 'none') hatch.style.display = ''
+      if (mark && mark._maMk) { mark._maMk = ''; mark.replaceChildren() }
+      if (fx) {
+        const p = (now - fx.t0) / SLOT_DUR
+        if (p >= 1) {
+          st.slotFx.delete(i)
+        } else if (fx.kind === 'drop' && filled) {
+          if (fill._maBg !== acct) { fill._maBg = acct; fill.style.background = `var(--${acct})` }
+          setTx(fill, `translate3d(0, ${(105 * (settle(p) - 1)).toFixed(1)}%, 0)`)
+          setTx(hatch, `translate3d(${hx}px, 0, 0)`)
+          continue
+        } else if (fx.kind === 'exit' && !filled) {
+          const c = fx.acct || acct
+          if (fill._maBg !== c) { fill._maBg = c; fill.style.background = `var(--${c})` }
+          setTx(fill, `translate3d(${(120 * easeOut(p)).toFixed(1)}%, 0, 0)`)
+          setTx(hatch, `translate3d(${hx}px, 0, 0)`)
+          continue
+        } else {
+          st.slotFx.delete(i)
+        }
+      }
+      if (filled) {
+        if (fill._maBg !== acct) { fill._maBg = acct; fill.style.background = `var(--${acct})` }
+        setTx(fill, 'translate3d(0, 0, 0)')
+        setTx(hatch, `translate3d(${hx}px, 0, 0)`)
+      } else {
+        setTx(fill, 'translate3d(0, -120%, 0)')
+      }
+    }
+  }
+
+  const updateSlotEvents = (el, now) => {
+    const key = el.dataset.slotKey
+    const st = stateOf(key)
+    const busy = Number(el.dataset.slotBusy || 0)
+    const acct = el.dataset.slotAcct || 'primary'
+    const jids = el.dataset.slotJids ? el.dataset.slotJids.split('\x1f') : []
+    if (!st.slotInit) {
+      st.slotInit = true
+      st.prevBusy = busy
+      st.prevJids = jids
+      st.prevAcct = acct
+      return
+    }
+    if (reducedMotion.matches || document.hidden) {
+      st.slotFx.clear()
+      st.prevBusy = busy
+      st.prevJids = jids
+      st.prevAcct = acct
+      return
+    }
+    if (busy > st.prevBusy) {
+      const cap = Math.min(busy, st.prevBusy + 3)
+      for (let i = st.prevBusy; i < cap; i++) st.slotFx.set(i, { kind: 'drop', t0: now, acct })
+    } else if (busy < st.prevBusy) {
+      const lingers = jobAnim.slotLingers(el.dataset.slotMkey || '')
+      if (!lingers.length) {
+        const cap = Math.min(st.prevBusy, busy + 3)
+        for (let i = busy; i < cap; i++) st.slotFx.set(i, { kind: 'exit', t0: now, acct: st.prevAcct || acct })
+      }
+    } else if (busy > 0 && jids.some(id => !st.prevJids.includes(id))) {
+      st.slotFx.set(busy - 1, { kind: 'drop', t0: now, acct })
+    }
+    st.prevBusy = busy
+    st.prevJids = jids
+    st.prevAcct = acct
+  }
+
+  const stop = () => { cancelAnimationFrame(raf); raf = 0; lastT = 0 }
+
+  const wantRun = now => {
+    if (document.hidden || reducedMotion.matches) return false
+    for (const el of tracked) if (inView(el) && isActive(el, now)) return true
+    return false
+  }
+
+  const step = now => {
+    raf = 0
+    if (!wantRun(now)) { stop(); return }
+    const dt = Math.min(0.1, Math.max(0, (now - lastT) / 1000))
+    lastT = now
+    let any = false
+    for (const el of tracked) {
+      if (!inView(el)) continue
+      const kind = el.dataset.maRoot
+      const st = stateOf(kind === 'slots' ? el.dataset.slotKey : el.dataset.maKey)
+      if (kind === 'slots') paintSlots(el, st, dt, now, false)
+      else paintPic(el, st, dt, now, false)
+      if (isActive(el, now)) any = true
+    }
+    frames++
+    if (any && !document.hidden && !reducedMotion.matches) {
+      raf = requestAnimationFrame(step)
+    } else {
+      stop()
+    }
+  }
+
+  const schedule = () => {
+    const now = performance.now()
+    if (!wantRun(now)) { stop(); return }
+    if (!raf) {
+      lastT = now
+      raf = requestAnimationFrame(step)
+    }
+  }
+
+  const sync = () => {
+    const now = performance.now()
+    const cur = new Set(document.querySelectorAll('[data-ma-root]'))
+    for (const old of [...tracked]) {
+      if (!cur.has(old)) { tracked.delete(old); visible.delete(old); if (io) io.unobserve(old) }
+    }
+    const liveKeys = new Set()
+    for (const el of cur) {
+      const kind = el.dataset.maRoot
+      const key = kind === 'slots' ? el.dataset.slotKey : el.dataset.maKey
+      liveKeys.add(key)
+      el._maShown = !el.closest('[hidden]')
+      // Refresh slot cell cache if slot count changed
+      if (kind === 'slots' && cache.has(el) && cache.get(el).cells.length !== el.children.length) cache.delete(el)
+      if (!tracked.has(el)) {
+        tracked.add(el)
+        if (io) io.observe(el)
+        if (el._maShown) {
+          const r = el.getBoundingClientRect()
+          if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight) visible.add(el)
+        }
+      }
+      if (kind === 'slots') updateSlotEvents(el, now)
+      const st = stateOf(key)
+      if (kind === 'slots') paintSlots(el, st, 0, now, reducedMotion.matches)
+      else paintPic(el, st, 0, now, reducedMotion.matches)
+    }
+    if (mState.size > 40) {
+      for (const k of [...mState.keys()]) if (!liveKeys.has(k)) mState.delete(k)
+    }
+    schedule()
+  }
+
+  reducedMotion.addEventListener('change', () => { stop(); sync() })
+  return {
+    sync,
+    onVis: () => { if (document.hidden) stop(); else sync() },
+    get frames() { return frames },
+    get running() { return Boolean(raf) },
+    get trackedCount() { return tracked.size },
+    get visibleCount() { let n = 0; for (const el of tracked) if (inView(el)) n++; return n },
+  }
+})()
+window.machineAnim = machineAnim
+
+/* Job card lifecycle animations: paper-slip pickup, olive/terracotta/grey real-result linger, 2-step paper exit. */
+const jobAnim = (() => {
+  const FLIGHT_MS = 540, LAND_MS = 300, PENDING_MS = 2500, HOLD_OK_MS = 2000, HOLD_STOP_MS = 1600, EXIT_STEP_MS = 120, MAX_PER_MACHINE = 3, MAX_TTL_MS = 7800
+  const mKeyOfHome = m => `home:${m.id}`
+  const mKeyOfColab = m => `colab:${m.box || `${m.id}:${m.account}`}`
+  const acctOfHome = id => id === 'server' ? 'slate' : id === 'pc' ? 'clay' : 'olive'
+  const recentKey = r => `${r.box || r.machine || r.kind || ''}|${r.title || r.name || ''}|${Math.round((r.at || 0) * 10)}|${r.ok}`
+  const classifyOutcome = r => {
+    if (!r) return null
+    if (r.kicked) return { outcome: 'stop', label: 'Pushed off' }
+    if (r.ok === true) return { outcome: 'ok', label: 'Done' }
+    if (r.ok === false) return { outcome: 'fail', label: r.status && r.status !== 'Failed' ? r.status : 'Failed' }
+    return { outcome: 'stop', label: r.status || 'Stopped' }
+  }
+  const pruneSet = (set, max = 240) => {
+    if (set.size <= max) return
+    let drop = set.size - Math.floor(max * 0.75)
+    for (const k of set) { set.delete(k); if (--drop <= 0) break }
+  }
+
+  let inited = false, bootServerNow = 0, lastHealthyNow = 0
+  let suppressNext = false, hiddenAt = 0, disconnectedAt = 0
+  let ver = 0, tickTimer = 0, slipTimer = 0
+  const prevRunning = new Map()   // mkey -> Map<jid, job>
+  const entries = new Map()       // mkey -> Map<jid, Entry>
+  const seenRecent = new Set()    // recentKey strings already accounted for
+  const recentDoneAt = new Map()  // mkey|title -> last server timestamp (prevents replay on ±2s timestamp jitter)
+  const playedStart = new Set()   // mkey|jid
+  const playedEnd = new Set()     // mkey|jid
+
+  const mapOf = mkey => { let m = entries.get(mkey); if (!m) { m = new Map(); entries.set(mkey, m) } return m }
+  const bump = () => { ver++; scheduleRefresh() }
+  let refreshPending = false
+  const scheduleRefresh = () => {
+    if (refreshPending || !S) return
+    refreshPending = true
+    queueMicrotask(() => {
+      refreshPending = false
+      if (!S) return
+      homeNow(); homeBoxes(); boxes(); renderZoom(); machineAnim.sync()
+      afterDraw()
+    })
+  }
+
+  const removeSlip = e => { if (e && e.slipEl) { e.slipEl.remove(); e.slipEl = null } }
+  const clearAllSlips = () => {
+    cancelAnimationFrame(slipTimer); slipTimer = 0
+    for (const m of entries.values()) for (const e of m.values()) removeSlip(e)
+  }
+
+  const resetSilent = () => {
+    clearAllSlips()
+    clearTimeout(tickTimer); tickTimer = 0
+    entries.clear()
+    suppressNext = true
+    ver++
+  }
+
+  const getVisibleWaitRect = jid => {
+    const sel = `[data-wait-jid="${CSS.escape(jid)}"]`
+    for (const n of document.querySelectorAll(sel)) {
+      if (n.closest('[hidden]')) continue
+      const r = n.getBoundingClientRect()
+      if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight) return { x: r.left + 8, y: r.top + 2, w: r.width, h: r.height }
+    }
+    return null
+  }
+
+  const getVisibleTargetRow = (mkey, jid) => {
+    const sel = `[data-job-mkey="${CSS.escape(mkey)}"][data-jid="${CSS.escape(jid)}"]`
+    const modal = $('#zoomModal')
+    if (modal && !modal.hidden) {
+      const mRow = modal.querySelector(sel)
+      if (mRow) {
+        const r = mRow.getBoundingClientRect()
+        if (r.width > 0 && r.height > 0 && r.bottom > -40 && r.top < innerHeight + 40) return mRow
+      }
+    }
+    for (const n of document.querySelectorAll(sel)) {
+      if (n.closest('[hidden]') || n.closest('#zoomModal')) continue
+      const r = n.getBoundingClientRect()
+      if (r.width > 0 && r.height > 0 && r.bottom > -40 && r.top < innerHeight + 40) return n
+    }
+    return null
+  }
+
+  const getMachineOriginRect = (row, mkey) => {
+    const card = row.closest('article, li.zoomable')
+    if (card) {
+      const pic = card.querySelector('.pic-wrap')
+      if (pic) {
+        const r = pic.getBoundingClientRect()
+        if (r.width > 0 && r.height > 0) return { x: r.left + r.width * 0.35, y: r.top + r.height * 0.55 }
+      }
+      const r = card.getBoundingClientRect()
+      return { x: r.left + 18, y: r.top + 16 }
+    }
+    const rr = row.getBoundingClientRect()
+    return { x: rr.left + 20, y: Math.max(8, rr.top - 42) }
+  }
+
+  const activeCount = (mkey, kinds) => {
+    const m = entries.get(mkey); if (!m) return 0
+    let n = 0; for (const e of m.values()) if (kinds.includes(e.phase)) n++; return n
+  }
+
+  const findRecentMatch = (mkey, job, endedAt, pool, used) => {
+    const isHome = mkey.startsWith('home:')
+    const idPart = mkey.slice(mkey.indexOf(':') + 1)
+    const cands = pool.filter(r => {
+      const rk = recentKey(r)
+      if (used.has(rk)) return false
+      if (isHome) { if (r.machine !== idPart) return false }
+      else {
+        const rBox = r.box || `${r.kind}:${r.account}`
+        if (rBox !== idPart) return false
+      }
+      if ((r.at || 0) < bootServerNow - 1) return false
+      if ((r.at || 0) < (job.since || 0) - 3) return false
+      if (Math.abs((r.at || 0) - endedAt) > 35) return false
+      return true
+    })
+    if (!cands.length) return null
+    const id = job.info?.id
+    if (id != null) {
+      const byId = cands.find(r => r.info?.id === id || r.job_id === id || r.detail === `Job ${id}`)
+      if (byId) return byId
+    }
+    const t = job.title || job.name
+    const byTitleTime = cands.find(r => (r.title || r.name) === t && (r.took == null || Math.abs((r.at - r.took) - (job.since || r.at)) <= 8))
+    if (byTitleTime) return byTitleTime
+    const byTitle = cands.find(r => (r.title || r.name) === t && r.at >= endedAt - 15)
+    if (byTitle) return byTitle
+    const byExactSpan = cands.filter(r => r.took != null && Math.abs((r.at - r.took) - (job.since || 0)) <= 3 && Math.abs(r.at - endedAt) <= 4)
+    if (byExactSpan.length === 1) return byExactSpan[0]
+    return null
+  }
+
+  const allMachinesNow = state => {
+    const list = []
+    for (const m of state.home?.machines || []) {
+      list.push({ mkey: mKeyOfHome(m), acct: acctOfHome(m.id), stale: Boolean(m.stale), running: m.online ? (m.running || []) : [] })
+    }
+    const ms = state.accounts.filter(a => a.balance != null && a.active).flatMap(a => (a.machines || []).map(m => ({ ...m, account: a.id, stale: a.stale })))
+    for (const m of ms) {
+      list.push({ mkey: mKeyOfColab(m), acct: m.account, stale: Boolean(m.stale), running: m.known ? (m.running || []) : [] })
+    }
+    return list
+  }
+
+  const reconcile = state => {
+    if (!state) return
+    const now = performance.now()
+    const srvNow = state.now || nowS()
+    const recentPool = [...(state.recent || []), ...(state.home?.recent || [])]
+    const ms = allMachinesNow(state)
+
+    if (!inited || suppressNext) {
+      inited = true
+      suppressNext = false
+      bootServerNow = srvNow
+      lastHealthyNow = srvNow
+      prevRunning.clear()
+      for (const m of ms) {
+        const rm = new Map()
+        for (const j of m.running) rm.set(maJobId(j), j)
+        prevRunning.set(m.mkey, rm)
+      }
+      seenRecent.clear()
+      recentDoneAt.clear()
+      for (const r of recentPool) seenRecent.add(recentKey(r))
+      return
+    }
+
+    let changed = false
+    const usedRecent = new Set(seenRecent)
+    const liveMachineKeys = new Set(ms.map(m => m.mkey))
+
+    // 1. Check existing machines for starts and finishes
+    for (const m of ms) {
+      const prevMap = prevRunning.get(m.mkey) || new Map()
+      const curMap = new Map()
+      for (const j of m.running) curMap.set(maJobId(j), j)
+      if (m.stale) { prevRunning.set(m.mkey, curMap); continue }
+
+      const em = mapOf(m.mkey)
+
+      // 1a. Newly started jobs
+      const started = []
+      for (const [jid, j] of curMap) {
+        if (!prevMap.has(jid) && !playedStart.has(`${m.mkey}|${jid}`)) {
+          playedStart.add(`${m.mkey}|${jid}`)
+          started.push([jid, j])
+        }
+      }
+      if (started.length) {
+        let slotsAvail = Math.max(0, MAX_PER_MACHINE - activeCount(m.mkey, ['wait_delay', 'flying', 'landed']))
+        let idx = 0
+        for (const [jid, j] of started) {
+          if (idx >= slotsAvail || reducedMotion.matches || document.hidden) continue
+          const originRect = getVisibleWaitRect(jid)
+          const delay = idx * 130
+          em.set(jid, {
+            jid, mkey: m.mkey, acct: m.acct, job: j,
+            phase: delay ? 'wait_delay' : 'flying',
+            t0: now, delayUntil: now + delay, landEndAt: 0,
+            outcome: null, outcomeLabel: '', queuedOutcome: null,
+            originRect, endedAt: 0, bornAt: now, isFast: false, slipEl: null,
+          })
+          idx++
+          changed = true
+        }
+      }
+
+      // 1b. Jobs that just vanished from m.running
+      const vanished = []
+      for (const [jid, oldJob] of prevMap) {
+        if (!curMap.has(jid) && !playedEnd.has(`${m.mkey}|${jid}`)) {
+          playedEnd.add(`${m.mkey}|${jid}`)
+          vanished.push([jid, oldJob])
+        }
+      }
+      if (vanished.length) {
+        let slotsAvail = Math.max(0, MAX_PER_MACHINE - activeCount(m.mkey, ['pending', 'result', 'exit1', 'exit2']))
+        let idx = 0
+        for (const [jid, oldJob] of vanished) {
+          const match = findRecentMatch(m.mkey, oldJob, srvNow, recentPool, usedRecent)
+          if (match) { usedRecent.add(recentKey(match)); seenRecent.add(recentKey(match)); recentDoneAt.set(`${m.mkey}|${match.title || match.name || ''}`, match.at || srvNow) }
+          const cls = classifyOutcome(match)
+          const existing = em.get(jid)
+          // Short job that ended while still playing pickup: queue outcome right after landing!
+          if (existing && (existing.phase === 'wait_delay' || existing.phase === 'flying' || existing.phase === 'landed')) {
+            existing.endedAt = srvNow
+            existing.queuedOutcome = cls || { pending: true }
+            changed = true
+            continue
+          }
+          if (idx >= slotsAvail || document.hidden) continue
+          const delay = reducedMotion.matches ? 0 : idx * 110
+          em.set(jid, {
+            jid, mkey: m.mkey, acct: m.acct, job: oldJob,
+            phase: cls ? 'result' : 'pending',
+            t0: now + delay, delayUntil: now + delay, landEndAt: 0,
+            outcome: cls ? cls.outcome : null,
+            outcomeLabel: cls ? cls.label : '',
+            queuedOutcome: null,
+            originRect: null, endedAt: srvNow, bornAt: now, isFast: false, slipEl: null,
+          })
+          idx++
+          changed = true
+        }
+      }
+
+      // 1c. Resolve any 'pending' (or queuedOutcome.pending) jobs now that fresh recent arrived
+      for (const e of em.values()) {
+        if (e.phase === 'pending' || (e.queuedOutcome && e.queuedOutcome.pending)) {
+          const match = findRecentMatch(m.mkey, e.job, e.endedAt || srvNow, recentPool, usedRecent)
+          if (match) {
+            usedRecent.add(recentKey(match)); seenRecent.add(recentKey(match)); recentDoneAt.set(`${m.mkey}|${match.title || match.name || ''}`, match.at || srvNow)
+            const cls = classifyOutcome(match)
+            if (e.phase === 'pending') {
+              e.phase = 'result'; e.t0 = now; e.outcome = cls.outcome; e.outcomeLabel = cls.label
+            } else {
+              e.queuedOutcome = cls
+            }
+            changed = true
+          }
+        }
+      }
+
+      // 1d. Catch very short (<1s) jobs that started AND ended completely between two polls
+      const fastNew = []
+      for (const r of recentPool) {
+        const rk = recentKey(r)
+        if (usedRecent.has(rk)) continue
+        const belongs = m.mkey.startsWith('home:') ? r.machine === m.mkey.slice(5) : (r.box || `${r.kind}:${r.account}`) === m.mkey.slice(6)
+        if (!belongs) continue
+        if ((r.at || 0) < Math.max(bootServerNow, lastHealthyNow - 4)) { seenRecent.add(rk); usedRecent.add(rk); continue }
+        if ((srvNow - (r.at || 0)) > 12) { seenRecent.add(rk); usedRecent.add(rk); continue }
+        const tdKey = `${m.mkey}|${r.title || r.name || ''}`
+        const prevAt = recentDoneAt.get(tdKey)
+        if (prevAt != null && Math.abs((r.at || 0) - prevAt) < 10) { seenRecent.add(rk); usedRecent.add(rk); continue }
+        recentDoneAt.set(tdKey, r.at || srvNow)
+        usedRecent.add(rk); seenRecent.add(rk)
+        fastNew.push(r)
+      }
+      if (fastNew.length && !document.hidden) {
+        let slotsAvail = Math.max(0, MAX_PER_MACHINE - activeCount(m.mkey, ['wait_delay', 'flying', 'landed', 'pending', 'result', 'exit1', 'exit2']))
+        let idx = 0
+        for (const r of fastNew) {
+          if (idx >= slotsAvail) break
+          const cls = classifyOutcome(r)
+          const fjid = `fast:${recentKey(r)}`
+          const fakeJob = { ...r, since: (r.at || srvNow) - (r.took || 0), title: r.title || r.name }
+          if (reducedMotion.matches) {
+            em.set(fjid, {
+              jid: fjid, mkey: m.mkey, acct: m.acct, job: fakeJob,
+              phase: 'result', t0: now, delayUntil: now, landEndAt: 0,
+              outcome: cls.outcome, outcomeLabel: cls.label, queuedOutcome: null,
+              originRect: null, endedAt: r.at || srvNow, bornAt: now, isFast: true, slipEl: null,
+            })
+          } else {
+            const delay = idx * 130
+            em.set(fjid, {
+              jid: fjid, mkey: m.mkey, acct: m.acct, job: fakeJob,
+              phase: delay ? 'wait_delay' : 'flying',
+              t0: now, delayUntil: now + delay, landEndAt: 0,
+              outcome: null, outcomeLabel: '', queuedOutcome: cls,
+              originRect: null, endedAt: r.at || srvNow, bornAt: now, isFast: true, slipEl: null,
+            })
+          }
+          idx++
+          changed = true
+        }
+      }
+
+      prevRunning.set(m.mkey, curMap)
+    }
+
+    // Mark any leftover recent entries as seen so old ones never replay later
+    for (const r of recentPool) seenRecent.add(recentKey(r))
+    pruneSet(seenRecent); pruneSet(playedStart); pruneSet(playedEnd)
+    if (recentDoneAt.size > 200) {
+      let drop = recentDoneAt.size - 150
+      for (const k of recentDoneAt.keys()) { recentDoneAt.delete(k); if (--drop <= 0) break }
+    }
+
+    // Clean up entries for machines that vanished completely
+    for (const k of [...entries.keys()]) {
+      if (!liveMachineKeys.has(k)) {
+        for (const e of entries.get(k).values()) removeSlip(e)
+        entries.delete(k)
+        changed = true
+      }
+    }
+
+    lastHealthyNow = srvNow
+    if (changed) { ver++; ensureTimers() }
+  }
+
+  const launchOrStepSlips = () => {
+    slipTimer = 0
+    if (document.hidden || reducedMotion.matches) { clearAllSlips(); return }
+    const now = performance.now()
+    let anyFlying = false
+    for (const m of entries.values()) {
+      for (const e of m.values()) {
+        if (e.phase !== 'flying') { removeSlip(e); continue }
+        const row = getVisibleTargetRow(e.mkey, e.jid)
+        if (!row) { removeSlip(e); continue }
+        const p = Math.min(1, Math.max(0, (now - e.t0) / FLIGHT_MS))
+        if (p >= 1) { removeSlip(e); continue }
+        anyFlying = true
+        if (!e.slipEl) {
+          const s = el('div', 'job-slip', e.job.title || e.job.name || 'Job')
+          s.style.setProperty('--slip-c', `var(--${e.acct})`)
+          document.body.append(s)
+          e.slipEl = s
+          e._from = e.originRect || getMachineOriginRect(row, e.mkey)
+        }
+        const to = row.getBoundingClientRect()
+        const u = p < .5 ? 2 * p * p : 1 - (2 - 2 * p) ** 2 / 2
+        const x = e._from.x + (to.left + 8 - e._from.x) * u, y = e._from.y + (to.top + 2 - e._from.y) * u - Math.sin(u * Math.PI) * 22
+        e.slipEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${(.62 + .38 * u).toFixed(3)}) rotate(${(-7 * (1 - u) * Math.cos(u * 5)).toFixed(2)}deg)`
+      }
+    }
+    if (anyFlying) slipTimer = requestAnimationFrame(launchOrStepSlips)
+  }
+
+  const tick = () => {
+    tickTimer = 0
+    const now = performance.now()
+    let changed = false, anyActive = false
+    for (const [mkey, m] of entries) {
+      for (const [jid, e] of [...m]) {
+        if (now - e.bornAt > MAX_TTL_MS) { removeSlip(e); m.delete(jid); changed = true; continue }
+        const elapsed = now - e.t0
+        if (e.phase === 'wait_delay') {
+          if (now >= e.delayUntil) { e.phase = 'flying'; e.t0 = now; changed = true }
+        } else if (e.phase === 'flying') {
+          if (elapsed >= FLIGHT_MS) {
+            removeSlip(e)
+            e.phase = 'landed'; e.t0 = now; changed = true
+          }
+        } else if (e.phase === 'landed') {
+          const stepIdx = elapsed < 140 ? 0 : 1
+          if (e._sub !== stepIdx) { e._sub = stepIdx; changed = true }
+          if (elapsed >= LAND_MS) {
+            if (e.queuedOutcome) {
+              if (e.queuedOutcome.pending) { e.phase = 'pending'; e.t0 = now }
+              else { e.phase = 'result'; e.t0 = now; e.outcome = e.queuedOutcome.outcome; e.outcomeLabel = e.queuedOutcome.label }
+              e.queuedOutcome = null
+              changed = true
+            } else {
+              const live = prevRunning.get(mkey)?.has(jid)
+              if (live) { m.delete(jid); changed = true; continue }
+              e.phase = 'pending'; e.t0 = now; changed = true
+            }
+          }
+        } else if (e.phase === 'pending') {
+          if (elapsed >= PENDING_MS) {
+            if (reducedMotion.matches) { m.delete(jid); changed = true; continue }
+            e.phase = 'exit1'; e.t0 = now; e.outcome = 'plain'; changed = true
+          }
+        } else if (e.phase === 'result') {
+          if (!reducedMotion.matches) {
+            const stStep = elapsed < 110 ? 0 : elapsed < 220 ? 1 : 2
+            if (e._stSub !== stStep) { e._stSub = stStep; changed = true }
+          }
+          const hold = e.outcome === 'stop' ? HOLD_STOP_MS : HOLD_OK_MS
+          if (elapsed >= hold) {
+            if (reducedMotion.matches) { m.delete(jid); changed = true; continue }
+            e.phase = 'exit1'; e.t0 = now; changed = true
+          }
+        } else if (e.phase === 'exit1') {
+          if (elapsed >= EXIT_STEP_MS) { e.phase = 'exit2'; e.t0 = now; changed = true }
+        } else if (e.phase === 'exit2') {
+          if (elapsed >= EXIT_STEP_MS) { m.delete(jid); changed = true; continue }
+        }
+        anyActive = true
+      }
+      if (!m.size) entries.delete(mkey)
+    }
+    if (changed) bump()
+    if (anyActive) tickTimer = setTimeout(tick, 33)
+  }
+
+  const ensureTimers = () => {
+    let any = false
+    for (const m of entries.values()) if (m.size) { any = true; break }
+    if (any && !tickTimer) tickTimer = setTimeout(tick, 33)
+    if (any && !slipTimer && !document.hidden && !reducedMotion.matches) launchOrStepSlips()
+  }
+
+  const afterDraw = () => {
+    let anyFly = false
+    for (const m of entries.values()) for (const e of m.values()) if (e.phase === 'flying') { anyFly = true; break }
+    if (anyFly && !document.hidden && !reducedMotion.matches) {
+      if (!slipTimer) launchOrStepSlips()
+    } else if (!anyFly) {
+      clearAllSlips()
+    }
+    ensureTimers()
+  }
+
+  const stateOf = (mkey, jid) => entries.get(mkey)?.get(jid) || null
+  const lingerFor = (mkey, liveJids) => {
+    const m = entries.get(mkey); if (!m) return []
+    const out = []
+    for (const e of m.values()) {
+      if (liveJids.has(e.jid)) continue
+      if (e.phase === 'wait_delay' && !e.isFast) continue
+      out.push(e)
+    }
+    return out
+  }
+  const slotLingers = mkey => {
+    const m = entries.get(mkey); if (!m) return []
+    const live = prevRunning.get(mkey) || new Map()
+    const out = []
+    for (const e of m.values()) {
+      if (live.has(e.jid)) continue
+      if (e.phase === 'wait_delay') continue
+      out.push(e)
+    }
+    return out.slice(0, MAX_PER_MACHINE)
+  }
+
+  const stampSvg = (outcome, stSub) => {
+    const cls = 'job-stamp' + (reducedMotion.matches || stSub >= 2 ? '' : ` st-${stSub || 0}`)
+    const fill = outcome === 'ok' ? 'var(--olive)' : 'var(--brick)'
+    const path = outcome === 'ok'
+      ? g('path', { d: 'M6 11.4l3.2 3.3l6.6 -7.4', stroke: 'var(--card)', 'stroke-width': 2.3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
+      : g('path', { d: 'M7.2 7.2l7.6 7.6M14.8 7.2l-7.6 7.6', stroke: 'var(--card)', 'stroke-width': 2.3, 'stroke-linecap': 'round' })
+    return g('svg', { class: cls, viewBox: '0 0 22 22', 'aria-hidden': 'true', fill: 'none' },
+      g('circle', { cx: 11, cy: 11, r: 9, fill, stroke: 'var(--ink)', 'stroke-width': 1.8 }), path)
+  }
+
+  const burstSvg = sub => g('svg', { class: `ink-burst ib-${sub || 0}`, viewBox: '0 0 26 26', 'aria-hidden': 'true', fill: 'none', stroke: 'var(--ink)', 'stroke-width': 2, 'stroke-linecap': 'round' },
+    g('path', { d: 'M13 2v4M4 6l3 2.5M22 6l-3 2.5M3 16l4 -1M23 16l-4 -1M13 20v4' }))
+
+  const decorateRow = (li, mkey, jid, e, isLinger) => {
+    li.dataset.jobMkey = mkey
+    li.dataset.jid = jid
+    li.dataset.k = `j:${jid}`
+    if (!e) return li
+    if (e.phase === 'wait_delay' || e.phase === 'flying') {
+      if (!reducedMotion.matches) li.classList.add('job-slot-wait')
+    } else if (e.phase === 'landed') {
+      if (!reducedMotion.matches) {
+        li.classList.add(`job-land-${e._sub || 0}`)
+        li.append(burstSvg(e._sub || 0))
+      }
+    }
+    if (isLinger) {
+      li.classList.add('job-done')
+      li.setAttribute('aria-disabled', 'true')
+      if (e.phase === 'result' || e.phase === 'exit1' || e.phase === 'exit2') {
+        if (e.outcome === 'ok') li.classList.add('job-ok')
+        else if (e.outcome === 'fail') li.classList.add('job-fail')
+        else if (e.outcome === 'stop') li.classList.add('job-stop')
+      }
+      if (e.phase === 'exit1' && !reducedMotion.matches) li.classList.add('job-exit-1')
+      if (e.phase === 'exit2' && !reducedMotion.matches) li.classList.add('job-exit-2')
+    }
+    return li
+  }
+
+  const endRight = e => {
+    const dur = e.job.took != null ? span(e.job.took) : span(Math.max(0, (e.endedAt || nowS()) - (e.job.since || nowS())))
+    if (e.phase === 'result' || e.phase === 'exit1' || e.phase === 'exit2') {
+      if (e.outcome === 'ok' || e.outcome === 'fail') {
+        return el('span', 'cj-end', el('span', 'cj-time', dur), stampSvg(e.outcome, e._stSub))
+      }
+      if (e.outcome === 'stop') {
+        return el('span', 'cj-end', el('span', 'cj-end-lbl', e.outcomeLabel || 'Stopped'))
+      }
+    }
+    return el('span', 'cj-time', dur)
+  }
+
+  return {
+    reconcile, afterDraw, stateOf, lingerFor, slotLingers, decorateRow, endRight, mKeyOfHome, mKeyOfColab,
+    clearSlips: clearAllSlips,
+    onDisconnect: () => { if (!disconnectedAt) disconnectedAt = performance.now() },
+    onReconnect: () => {
+      if (disconnectedAt && performance.now() - disconnectedAt >= 3500) resetSilent()
+      disconnectedAt = 0
+    },
+    onVis: () => {
+      if (document.hidden) {
+        hiddenAt = performance.now()
+        clearAllSlips()
+      } else {
+        const away = hiddenAt ? performance.now() - hiddenAt : 0
+        hiddenAt = 0
+        if (away >= 4000) resetSilent()
+        else tick()
+      }
+    },
+    get ver() { return ver },
+    get activeCount() { let n = 0; for (const m of entries.values()) n += m.size; return n },
+    get slipsCount() { let n = 0; for (const m of entries.values()) for (const e of m.values()) if (e.slipEl) n++; return n },
+    snapshot: () => {
+      const out = []
+      for (const m of entries.values()) for (const e of m.values()) out.push({ mkey: e.mkey, jid: e.jid, phase: e.phase, outcome: e.outcome, isFast: e.isFast })
+      return out
+    },
+  }
+})()
+window.jobAnim = jobAnim
+
+const small = matchMedia('(max-width: 699px)')
+const wideScreen = matchMedia('(min-width: 900px)')
+let sceneTouched = false
+function syncSceneBox() {
+  const b = $('#sceneBox'); if (!b) return
+  if (wideScreen.matches) b.open = true
+  else if (!sceneTouched) b.open = false
+}
+$('#sceneBox').addEventListener('toggle', () => { if (!wideScreen.matches) sceneTouched = true })
+wideScreen.addEventListener('change', () => { syncSceneBox(); if (S) { homeNow(); homeBoxes(); boxes(); running(); waiting(); onNow(); drawing(); machineAnim.sync() } })
+syncSceneBox()
+
+function drawing() {
+  const ms = machines(), hr = homeRunning(), hw = homeWaiting()
+  const allWait = [...S.waiting.map(j => ({ name: j.title })), ...hw.map(j => ({ name: homeJobTitle(j) }))]
+  const done = [...S.recent.map(j => ({ name: j.title, ok: j.ok, at: j.at })), ...(S.home?.recent || []).map(j => ({ name: homeJobTitle(j), ok: j.ok, at: j.at }))].sort((a, b) => b.at - a.at).slice(0, 5)
+  const dark = blank(), odd = unread()
+  // a job can start a moment before Colab lists its machine: that machine is drawn too; busy home machines get a belt too
+  const bays = ms.map(m => ({ id: m.id, name: nameOf(m), acct: m.account, busy: m.running.length, slots: kindOf(m.id)?.slots || 0, mine: m.known }))
+  for (const j of S.running) if (!ms.some(m => m.running.some(r => r.box === j.box))) { const b = bays.find(b => b.box === j.box) || bays[bays.push({ box: j.box, name: j.kind ? kindOf(j.kind).label : 'Machine', acct: j.account || 'primary', busy: 0, slots: j.kind ? kindOf(j.kind).slots : 0, mine: true }) - 1]; b.busy++ }
+  for (const m of homes()) if (m.running.length) bays.push({ id: m.id, name: m.id === 'server' ? 'Server' : m.id === 'pc' ? 'PC' : 'MacBook', acct: 'home', busy: m.running.length, slots: m.slots, mine: true })
+  const runTotal = S.running.length + hr.length
+  const note = $('#sceneNote'); if (note) note.textContent = `${runTotal} running, ${allWait.length} waiting`
+  put('scene', [small.matches, bays, allWait.map(j => j.name), done.map(j => [j.name, j.ok]), dark, odd.length, runTotal], () => {
+    const tall = small.matches, out = [], W = tall ? 360 : 1080, H = tall ? 416 : 272
+    const P = tall ? { x: 4, y: 6, w: 158, h: 142 } : { x: 6, y: 38, w: 196, h: 186 }, D = tall ? { x: 190, y: 6, w: 158, h: 142 } : { x: 868, y: 38, w: 200, h: 186 }, F = tall ? { x: 4, y: 182, w: 344, h: 198 } : { x: 288, y: 8, w: 496, h: 224 }
+    const size = tall ? 11.5 : 13, chars = Math.floor((P.w - 48) / (size * .61)), gap = tall ? 22 : 27
+    // the waiting list: a sheet of paper with a folded corner
+    const c = 20, sheet = { d: `M${P.x} ${P.y}h${P.w - c}l${c} ${c}v${P.h - c}h${-P.w}z`, fill: 'var(--card)' }
+    out.push(...solid('path', sheet), g('path', { d: `M${P.x + P.w - c} ${P.y}v${c}h${c}z`, fill: 'var(--ink)' }))
+    out.push(words(P.x + 12, P.y + (tall ? 14 : 18), tall ? 10.5 : 12, 'waiting', { style: 'fill:var(--soft)' }))
+    const list = allWait.slice(0, allWait.length > 5 ? 4 : 5), top = P.y + (tall ? 29 : 36)
+    list.forEach((j, i) => { const y = top + i * gap; if (!i) out.push(g('rect', { x: P.x + 6, y: y - gap / 2 - 1, width: P.w - 12, height: gap - 2, fill: 'var(--pick)', stroke: 'none' }))
+      out.push(g('rect', { x: P.x + 12, y: y - 9, width: 14, height: 14, fill: i ? 'var(--card)' : 'var(--mustard)', 'stroke-width': 2 }), words(P.x + 34, y + 3, size, cut(j.name, chars))) })
+    if (allWait.length > 5) out.push(words(P.x + 34, top + 4 * gap + 3, size, `and ${allWait.length - 4} more`))
+    if (!allWait.length) for (let i = 0; i < 4; i++) out.push(g('path', { d: `M${P.x + 16} ${top + i * gap}h${P.w - 36 - i % 2 * 24}`, stroke: 'var(--line)' }))
+    // finished jobs: a window with ticks
+    out.push(...solid('rect', { x: D.x, y: D.y, width: D.w, height: D.h, rx: 3, fill: 'var(--card)' }), g('rect', { x: D.x, y: D.y, width: D.w, height: 20, rx: 3, fill: '#c9d0a4' }), ...['brick', 'mustard', 'olive'].map((k, i) => g('circle', { cx: D.x + 12 + i * 12, cy: D.y + 10, r: 3.6, fill: `var(--${k})`, 'stroke-width': 1.5 })))
+    out.push(words(D.x + 52, D.y + 14, tall ? 10.5 : 12, 'finished'))
+    done.forEach((j, i) => { const y = D.y + (tall ? 37 : 42) + i * (tall ? 22 : 29), x = D.x + 19
+      out.push(g('circle', { cx: x, cy: y - 2, r: 7.5, 'stroke-width': 2, fill: j.ok === false ? 'var(--brick)' : j.ok ? 'var(--olive)' : 'var(--card)' }), g('path', { d: j.ok === false ? `M${x - 3} ${y - 5}l6 6m0 -6l-6 6` : j.ok ? `M${x - 3.5} ${y - 2}l2.5 3l4.5 -5.5` : '', stroke: 'var(--card)', 'stroke-width': 2 }), words(D.x + 34, y + 2, size, cut(j.name, chars))) })
+    // the factory
+    const roof = tall ? 30 : 42, teeth = tall ? 4 : 5, tw = F.w / teeth, walls = { d: `M${F.x} ${F.y + F.h}V${F.y + roof}` + Array.from({ length: teeth }, (_, i) => `L${F.x + i * tw} ${F.y}L${F.x + (i + 1) * tw} ${F.y + roof}`).join('') + `V${F.y + F.h}z`, fill: 'var(--clay)' }
+    const I = { x: F.x + 16, y: F.y + roof + 10, w: F.w - 32, h: F.h - roof - 22 }
+    out.push(...solid('path', walls), g('rect', { x: I.x, y: I.y, width: I.w, height: I.h, fill: 'var(--card)' }))
+    if (bays.length) {
+      const per = tall && bays.length > 3 ? Math.ceil(bays.length / 2) : bays.length, rows = Math.ceil(bays.length / per), bw = I.w / per, bh = I.h / rows
+      bays.forEach((b, n) => {
+        const x = I.x + n % per * bw, y = I.y + Math.floor(n / per) * bh, mid = x + bw / 2, belt = y + bh - (rows > 1 ? 21 : 44), flat = rows > 1
+        if (n % per) out.push(g('path', { d: `M${x} ${y}v${bh}`, 'stroke-width': 1.5, stroke: 'var(--line)' })); if (n && !(n % per)) out.push(g('path', { d: `M${I.x} ${y}h${I.w}`, 'stroke-width': 2 }))
+        // crates, stacked from the belt up
+        const side = flat ? 12 : 22, fit = Math.max(1, Math.floor((bw - 20) / (side + 3))), high = Math.ceil(b.busy / fit)
+        const arm = Math.max(y + 10, Math.min(y + (flat ? 10 : 30), belt - high * (side + 1) - 22))
+        out.push(g('path', { d: `M${mid} ${y}V${arm}` }), g('path', { d: `M${mid - 9} ${arm}h18l-4 8h-10z`, fill: b.busy ? 'var(--mustard)' : 'var(--track)' }))
+        if (b.busy && !flat) out.push(g('path', { d: `M${mid - 9} ${arm + 13}l-4 5M${mid} ${arm + 13}v5M${mid + 9} ${arm + 13}l4 5`, stroke: 'var(--brick)' }))
+        for (let i = 0; i < b.busy; i++) { const r = Math.floor(i / fit), inRow = Math.min(fit, b.busy - r * fit), cx = mid - (inRow * (side + 3) - 3) / 2 + i % fit * (side + 3), cy = belt - (r + 1) * (side + 1); out.push(g('rect', { x: cx, y: cy, width: side, height: side, fill: `var(--${b.acct})`, 'stroke-width': 2 }), side > 19 ? g('path', { d: `M${cx + 5} ${cy + 7}h12M${cx + 5} ${cy + 13}h8`, stroke: 'var(--card)', 'stroke-width': 2 }) : null) }
+        out.push(g('rect', { x: x + 8, y: belt, width: bw - 16, height: flat ? 7 : 11, rx: flat ? 3.5 : 5.5, fill: 'var(--slate)', 'stroke-width': 2 })); for (let k = x + 18; k < x + bw - 12; k += 20) if (!flat) out.push(g('circle', { cx: k, cy: belt + 5.5, r: 2.2, fill: 'var(--card)', 'stroke-width': 1.2 }))
+        const label = b.name.replace(' machine', '').replace('Second CPU', '2nd CPU'), fs = tall ? 11 : 12.5, load = b.mine && b.slots ? `${b.busy} of ${b.slots}` : 'other tool'
+        if (flat) out.push(words(mid, belt + 17, 10.5, `${label}, ${load}`.replace(' of ', '/'), { 'text-anchor': 'middle' }))
+        else out.push(words(mid, belt + 24, fs, label, { 'text-anchor': 'middle' }), words(mid, belt + 37, fs, load, { 'text-anchor': 'middle', style: 'fill:var(--soft)' }))
+      })
+    } else {
+      const say = dark || odd.length ? 'Not known right now' : 'No jobs running'
+      for (const f of [.2, .5, .8]) out.push(g('path', { d: `M${I.x + I.w * f} ${I.y}v22` }), g('path', { d: `M${I.x + I.w * f - 9} ${I.y + 22}h18l-4 8h-10z`, fill: 'var(--track)' }))
+      out.push(g('rect', { x: I.x + 8, y: I.y + I.h - 22, width: I.w - 16, height: 11, rx: 5.5, fill: 'var(--track)', 'stroke-width': 2 }), words(I.x + I.w / 2, I.y + I.h / 2 + 12, tall ? 18 : 21, say, { 'text-anchor': 'middle', class: 'cap' }))
+    }
+    // arrows and captions
+    const arrow = d => g('path', { d, class: 'flow', 'marker-end': 'url(#tip-)' })
+    out.push(...(tall ? [arrow('M52 158C52 170 62 168 62 190'), arrow('M300 190C300 170 290 174 290 160')] : [arrow('M220 132C250 132 246 156 276 156'), arrow('M802 156C832 156 826 132 856 132')]))
+    const cap = (x, t) => words(x, tall ? 406 : 260, tall ? 17 : 20, t, { 'text-anchor': 'middle', class: 'cap' })
+    if (tall) out.push(cap(F.x + F.w / 2, `${allWait.length} waiting, ${runTotal} running`))
+    else out.push(cap(P.x + P.w / 2, allWait.length ? `${allWait.length} waiting` : 'Nobody waiting'), cap(F.x + F.w / 2, `${plural(runTotal, 'job')} running`), cap(D.x + D.w / 2, 'Last finished'))
+    return [g('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${allWait.length} waiting, ${runTotal} running on ${plural(bays.filter(b => b.busy).length, 'machine')}`, class: runTotal || allWait.length ? 'go' : '', ...INK }, DEFS(), ...out)]
+  })
+}
+small.addEventListener('change', () => S && (drawing(), kinds()))
+
+function meter(used, total, thin) {
+  const pct = total ? Math.min(100, Math.round(100 * used / total)) : 0
+  const m = el('div', 'meter' + (thin ? ' thin' : '') + (pct >= 85 ? ' high' : '')), i = el('i'); i.style.width = `${pct}%`; m.append(i); return m
+}
+function splitMeter(used, total, split, thin) {
+  if (!split || !split.length || !total) return [meter(used, total, thin)]
+  const bar = el('div', 'meter' + (thin ? ' thin' : ''))
+  const visible = split.filter(s => s.gb > 0)
+  for (const s of visible) {
+    const i = el('i', `seg-${s.id}`)
+    i.style.width = `${Math.min(100, 100 * s.gb / total)}%`
+    bar.append(i)
+  }
+  const key = visible.length ? el('div', 'split-key', ...visible.map(s => el('span', '', el('i', `seg-${s.id}`), el('b', '', `${short(s.gb)}\u00a0GB`), ` ${s.label}`))) : null
+  return [bar, key]
+}
+/* What we know about one job, for the machine's own screen. Only what the job's process and the scheduler really say. */
+const spanS = s => s >= 60 && s < 600 && Math.round(s % 60) ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : span(s)
+function jobFacts(j) {
+  const f = j.info || {}, dl = el('dl', 'cj-facts'), add = (t, v) => v && dl.append(el('dt', '', t), el('dd', '', v))
+  add('Chat', f.chat)
+  add('Runs', f.runs)
+  add(j.w ? 'Waiting' : 'Time', [`since ${clock(new Date(j.since * 1000))}`, f.waited && `waited ${spanS(f.waited)} first`, f.usual && `jobs like it take about ${spanS(f.usual)}`, f.limit && `stops at ${f.limit} min`].filter(Boolean).join(', '))
+  add('Set aside', [f.cores && plural(f.cores, 'core'), j.gb && `${gb(j.gb)} of GPU memory`].filter(Boolean).join(', '))
+  add('Files', [f.files_in && `${f.files_in} sent`, f.files_out && `${plural(f.files_out, 'result')} to bring back`].filter(Boolean).join(', '))
+  add('Job', f.id && `#${f.id}`)
+  return dl
+}
+// how much of its machine a running job uses: one bar each for processor, memory and, on a GPU machine, the graphics card
+const useParts = u => [
+  u.cpu != null && ['cpu', 'CPU', u.cpu, u.cores, `${num(u.cpu, 1)} of ${u.cores} cores`],
+  u.mb && ['ram', 'RAM', u.mb / 1024, u.mem_gb, `${mbOf(u.mb)} of ${gb(Math.round(u.mem_gb))}`],
+  u.gpu != null && ['gpu', 'GPU', u.gpu, 100, 'last 10 seconds'],
+  u.vram_mb && ['vram', 'VRAM', u.vram_mb / 1024, u.vram_gb, `${mbOf(u.vram_mb)} of ${gb(u.vram_gb)}`],
+].filter(Boolean).map(([cls, label, n, of, text]) => ({ cls, label, n, of, text, pct: Math.min(100, Math.round(100 * n / of)) }))
+function jobUse(j) {
+  const u = !j.w && j.info?.use
+  if (!u) return null
+  return el('div', 'cj-use', ...useParts(u).map(p => el('div', `res-item k-${p.cls}`,
+    el('div', 'res-top', el('span', 'res-lbl', el('i'), p.label), el('span', 'res-val', `${p.pct}%`)),
+    meter(Math.min(p.n, p.of), p.of, true), el('div', 'cj-of', p.text))))
+}
+// the same in a few words, for the cards: the graphics card where there is one, else the processor
+function useNote(j) {
+  const ps = !j.w && j.info?.use ? useParts(j.info.use) : [], p = ps.find(p => p.cls === 'gpu') || ps.find(p => p.cls === 'cpu')
+  return p && el('span', 'cj-meta', `${p.pct}% of ${p.cls === 'gpu' ? 'GPU' : 'CPU'}`)
+}
+function homeJobList(m, inModal) {
+  const mkey = jobAnim.mKeyOfHome(m)
+  const liveRun = (m.running || []).map(j => ({ ...j, w: false, _jid: maJobId(j) }))
+  const liveIds = new Set(liveRun.map(j => j._jid))
+  const lingers = jobAnim.lingerFor(mkey, liveIds)
+  const waits = (m.waiting || []).map(j => ({ ...j, w: true, _jid: maJobId(j) }))
+  if (!liveRun.length && !lingers.length && !waits.length) return null
+  const rows = []
+  for (const j of liveRun) {
+    const note = [homeLaneNote(j), j.memory && 'waiting for memory'].filter(Boolean).join(', ')
+    const li = el('li', '',
+      el('div', 'cj-main',
+        el('span', 'cj-name', homeJobTitle(j)), also(j) && el('span', 'cj-meta', also(j)),
+        note && el('span', 'cj-meta', note), !inModal && useNote(j)),
+      el('span', 'cj-time', since(j.since)), inModal && jobUse(j), inModal && jobFacts(j))
+    rows.push(jobAnim.decorateRow(li, mkey, j._jid, jobAnim.stateOf(mkey, j._jid), false))
+  }
+  for (const e of lingers) {
+    const j = e.job
+    const note = homeLaneNote(j)
+    const li = el('li', '',
+      el('div', 'cj-main',
+        el('span', 'cj-name', homeJobTitle(j)), also(j) && el('span', 'cj-meta', also(j)),
+        note && el('span', 'cj-meta', note)),
+      jobAnim.endRight(e))
+    rows.push(jobAnim.decorateRow(li, mkey, e.jid, e, true))
+  }
+  for (const j of waits) {
+    const note = [homeLaneNote(j), j.memory && 'waiting for memory'].filter(Boolean).join(', ')
+    const li = el('li', '',
+      el('div', 'cj-main',
+        el('span', 'wait-tag', 'Wait'),
+        el('span', 'cj-name', homeJobTitle(j)), also(j) && el('span', 'cj-meta', also(j)),
+        note && el('span', 'cj-meta', note)),
+      el('span', 'cj-time', since(j.since)), inModal && jobFacts(j))
+    li.dataset.waitJid = j._jid
+    li.dataset.k = `w:${j._jid}`
+    rows.push(li)
+  }
+  return el('ul', 'colab-jobs', ...rows)
+}
+let hideHome = false
+try { hideHome = localStorage.getItem('compute.hideHome') === '1' } catch {}
+function toggleHideHome() {
+  hideHome = !hideHome
+  try { localStorage.setItem('compute.hideHome', hideHome ? '1' : '0') } catch {}
+  drawn.delete('homeBoxes'); drawn.delete('homeNow')
+  homeBoxes(); homeNow(); machineAnim.sync()
+}
+let zoomTarget = null, zoomSig = null
+function makeClickable(node, target) {
+  node.classList.add('zoomable')
+  node.dataset.k = target.type === 'home' ? `home:${target.id}` : `colab:${target.box || target.id}:${target.account}`
+  node.tabIndex = 0
+  node.addEventListener('click', ev => {
+    if (ev.target.closest('a, button, summary, .job-done')) return
+    openZoom(target)
+  })
+  node.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openZoom(target) }
+  })
+  return node
+}
+function openZoom(target) {
+  zoomTarget = target
+  zoomSig = null
+  const modal = $('#zoomModal')
+  $('#zoomBody').replaceChildren()
+  modal.hidden = false
+  renderZoom()
+}
+function closeZoom() {
+  const modal = $('#zoomModal')
+  zoomTarget = null
+  zoomSig = null
+  modal.hidden = true
+  $('#zoomBody').replaceChildren()
+  jobAnim.clearSlips()
+  machineAnim.sync()
+}
+$('#zoomModal').addEventListener('click', ev => { if (ev.target === $('#zoomModal')) closeZoom() })
+addEventListener('keydown', ev => { if (ev.key === 'Escape' && zoomTarget) closeZoom() })
+
+function sparkline(hist, series) {
+  if (!hist || hist.length < 2) return null
+  const W = 280, H = 44, pad = 4
+  const xs = hist.map((_, i) => pad + (W - 2 * pad) * (i / Math.max(1, hist.length - 1)))
+  const lines = [], dots = []
+  let hasAny = false
+  for (const s of series) {
+    const pts = []
+    let lastX = null, lastY = null
+    for (let i = 0; i < hist.length; i++) {
+      const v = hist[i][s.key]
+      if (v == null) continue
+      const y = H - pad - (H - 2 * pad) * Math.min(100, Math.max(0, v)) / 100
+      lastX = xs[i]; lastY = y
+      pts.push(`${xs[i].toFixed(1)},${y.toFixed(1)}`)
+    }
+    if (pts.length >= 2) {
+      hasAny = true
+      lines.push(g('polyline', { fill: 'none', stroke: s.color, 'stroke-width': 2.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', points: pts.join(' ') }))
+      if (lastX != null) dots.push(g('circle', { class: 'spark-dot', cx: lastX.toFixed(1), cy: lastY.toFixed(1), r: 3.2, fill: s.color, stroke: 'var(--ink)', 'stroke-width': 1.2 }))
+    }
+  }
+  if (!hasAny) return null
+  const dur = Math.max(1, Math.round(hist[hist.length - 1].t - hist[0].t))
+  const svg = g('svg', { class: 'spark-svg', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': 'Recent utilization trend' },
+    g('line', { x1: 0, y1: H / 2, x2: W, y2: H / 2, stroke: '#ded6c5', 'stroke-width': 1, 'stroke-dasharray': '3 3' }),
+    ...lines, ...dots)
+  return el('div', 'spark-wrap',
+    el('div', 'spark-meta', el('span', '', `Last ${span(dur)}`), el('span', '', '0\u2013100%')),
+    svg)
+}
+
+function homeResources(m, showGpu, withSpark) {
+  const item = (cls, lbl, val, extra, fullRow) => el('div', `res-item k-${cls}${fullRow ? ' full' : ''}`, el('div', 'res-top', el('span', 'res-lbl', el('i'), lbl), el('span', 'res-val', val)), extra || null)
+  const cpuSpec = m.cores === m.threads ? `${m.cores} cores` : `${m.cores}c/${m.threads}t`
+  const hostSpec = `${cpuSpec} \u00b7 ${m.ram}\u00a0GB`
+  const cpuVal = m.online
+    ? (m.load ? `${num(m.load[0], 1)} / ${m.threads}${m.cores === m.threads ? 'c' : 't'}` : m.cpu_pct != null ? `${m.cpu_pct}%` : 'Idle')
+    : (m.online === false ? 'Offline' : '\u2013')
+  const cpuBar = m.online ? (m.load ? meter(m.load[0], m.threads, true) : m.cpu_pct != null ? meter(m.cpu_pct, 100, true) : null) : null
+  const ramVal = m.online && m.mem_used != null && m.mem_total
+    ? `${short(m.mem_used)} / ${short(m.mem_total)}\u00a0GB`
+    : `${m.ram}\u00a0GB`
+  const ramExtra = m.online && m.mem_used != null && m.mem_total
+    ? el('div', '', ...splitMeter(m.mem_used, m.mem_total, m.mem_split, true))
+    : null
+  // One chip with one memory for both (the MacBook and the server): one card, CPU beside GPU, the shared memory below.
+  if (m.unified_mem) {
+    const gpuVal = m.online ? (m.gpu_pct != null ? `${m.gpu_pct}%` : 'Not measured') : m.online === false ? 'Offline' : '\u2013'
+    return el('div', 'res-wrap', el('div', 'res-card res-host-card',
+      el('div', 'res-card-hd', el('b', '', m.cpu), el('span', '', `${m.cores === m.threads ? m.cores : `${m.cores}c/${m.threads}t`} CPU \u00b7 ${m.gpu_cores} GPU cores`)),
+      el('div', 'res-grid',
+        item('cpu', 'CPU', cpuVal, cpuBar, false),
+        item('gpu', 'GPU', gpuVal, m.online && m.gpu_pct != null ? meter(m.gpu_pct, 100, true) : null, false),
+        item('ram', 'Shared memory', m.online && m.mem_total ? ramVal : `${m.ram}\u00a0GB`, null, true),
+        ramExtra && el('div', 'res-item full', ramExtra)),
+      withSpark ? sparkline(m.history, [{ key: 'cpu', color: 'var(--slate)' }, { key: 'gpu', color: 'var(--mustard)' }, { key: 'ram', color: 'var(--olive)' }]) : null))
+  }
+  const hostItems = [
+    item('cpu', 'CPU', cpuVal, cpuBar, false),
+    item('ram', 'RAM', ramVal, null, false),
+  ]
+  if (ramExtra) hostItems.push(el('div', 'res-item full', ramExtra))
+  const hostSpark = withSpark ? sparkline(m.history, [{ key: 'cpu', color: 'var(--slate)' }, { key: 'ram', color: 'var(--olive)' }]) : null
+  const hostCard = el('div', 'res-card res-host-card',
+    el('div', 'res-card-hd', el('b', '', m.cpu || 'Host'), el('span', '', hostSpec)),
+    el('div', 'res-grid', ...hostItems),
+    hostSpark,
+  )
+  if (!showGpu || !m.gpu) return el('div', 'res-wrap', hostCard)
+  const gpuCores = m.gpu_cores ? `${m.gpu_cores.toLocaleString('en-CA')} cores` : ''
+  const vramVal = m.vram ? `${m.vram}\u00a0GB dedicated` : 'Shared RAM'
+  const gpuStatus = m.gaming ? 'Gaming' : m.online ? (m.gpu_pct != null ? `${m.gpu_pct}%` : 'Ready') : m.online === false ? 'Offline' : '\u2013'
+  const gpuCard = el('div', 'res-card res-gpu-card',
+    el('div', 'res-card-hd', el('b', '', m.gpu), gpuCores && el('span', '', gpuCores)),
+    el('div', 'res-grid',
+      item('gpu', 'GPU', gpuStatus, null, false),
+      item('vram', 'VRAM', vramVal, null, false),
+    ),
+  )
+  return el('div', 'res-wrap', hostCard, gpuCard)
+}
+
+function homeCard(m, full, inModal) {
+  const st = homeState(m)
+  const closeBtn = inModal ? Object.assign(el('button', 'modal-close', 'Close \u00d7'), { type: 'button', onclick: closeZoom }) : null
+  const bar = el('div', 'bar', inModal && el('span', 'bar-title', 'Home machine'), closeBtn)
+  bar.style.background = m.online === false ? 'var(--track)' : m.gaming ? 'var(--mustard)' : m.id === 'server' ? 'var(--slate)' : m.id === 'pc' ? 'var(--clay)' : '#b7be8f'
+  const top = el('div', 'top', el('div', '', el('h2', '', m.label), el('p', 'soft', m.sub), el('span', `state ${st.cls}`, el('span', 'dot'), st.text)), homePic(m, `${inModal ? 'zm' : full ? 'mb' : 'ov'}:home:${m.id}`))
+  top.lastChild.style.width = inModal ? '96px' : full ? '84px' : '70px'
+  const specStats = el('dl', 'stats specs-foot'), addSpec = (t, v, cls) => { if (v == null) return; specStats.append(el('div', cls || '', el('dt', '', t), el('dd', '', v))) }
+  if (m.online && m.disk_free != null) addSpec('Disk free', `${m.disk_free} of ${m.disk_total}\u00a0GB`)
+  if (m.online && m.id === 'pc') addSpec('Offload', m.gaming ? 'Paused (game)' : m.vm_cpus ? `${m.offload_threads} threads ready, ${m.vm_cpus} in use by ${m.vm_name || 'a VM'}` : `${m.offload_threads} threads ready`)
+  if (full) {
+    if (m.uptime_s != null) addSpec('Uptime', span(m.uptime_s))
+    addSpec('Used for', m.role, 'full')
+  }
+  const jobList = homeJobList(m, inModal)
+  const kids = [bar, top, m.gaming && el('p', 'note-bar', 'A game is on. Batch jobs pause on the PC until it closes.'),
+    homeResources(m, full || inModal, inModal),
+    m.online === false && el('p', 'soft', m.last_ok_ts ? `Last seen ${when(m.last_ok_ts)}.` : 'Not reached since the server started.'),
+    m.online == null && el('p', 'soft', m.checking ? 'Checking status\u2026' : 'Status not read yet.'),
+    jobList || (m.online ? el('p', 'soft', 'No jobs running right now.') : null),
+    specStats.childElementCount ? specStats : null]
+  const card = el('article', 'card box', ...kids.filter(Boolean))
+  return inModal ? card : makeClickable(card, { type: 'home', id: m.id })
+}
+function homeSummaryRow(m) {
+  const st = homeState(m)
+  const bits = []
+  if (m.online) {
+    if (m.load) bits.push(`CPU ${num(m.load[0], 1)}/${m.threads}`)
+    else if (m.cpu_pct != null) bits.push(`CPU ${m.cpu_pct}%`)
+    if (m.mem_used != null && m.mem_total) bits.push(`${short(m.mem_used)}/${short(m.mem_total)}\u00a0GB RAM`)
+    if (m.disk_free != null) bits.push(`${m.disk_free}\u00a0GB free`)
+    if (m.gaming) bits.push('batch paused')
+    else if (m.id === 'pc' && m.vm_cpus) bits.push(`${m.offload_threads} threads ready, ${m.vm_cpus} in use by ${m.vm_name || 'a VM'}`)
+  } else if (m.online === false) {
+    bits.push(m.last_ok_ts ? `Last seen ${when(m.last_ok_ts)}` : 'Not reached yet')
+  }
+  const jobList = homeJobList(m)
+  const memParts = m.online && m.mem_used != null && m.mem_total ? splitMeter(m.mem_used, m.mem_total, m.mem_split, true) : []
+  return makeClickable(el('li', '', el('b', '', m.label), el('span', `state ${st.cls} r`, el('span', 'dot'), st.text),
+    bits.length ? el('small', 'wide', bits.join(' \u00b7 '), ...memParts) : null,
+    jobList && el('div', 'wide', jobList)), { type: 'home', id: m.id })
+}
+function homeNow() {
+  const hs = homes()
+  put('homeNow', [hideHome, wideScreen.matches, jobAnim.ver, hs.map(m => [m.id, m.online, m.gaming, m.offload_threads, m.vm_cpus, m.vm_name, m.stale, m.checking, m.ts, m.last_ok_ts, m.cpu_pct, m.gpu_pct, m.load, m.mem_used, m.mem_split, m.disk_free, m.running, m.waiting])], () => {
+    if (!hs.length) return []
+    if (hideHome) {
+      const btn = Object.assign(el('button', 'btn-ghost', 'Show home machines'), { type: 'button', onclick: toggleHideHome })
+      return [el('div', 'sec-bar collapsed', el('div', '', el('b', '', 'Your machines'), el('span', 'sec-meta', `${hs.length} hidden`)), btn)]
+    }
+    if (!wideScreen.matches) {
+      const btn = Object.assign(el('button', 'btn-ghost', 'Hide'), { type: 'button', onclick: toggleHideHome })
+      return [el('div', 'card', head('Your machines', btn), el('ul', 'rows', ...hs.map(homeSummaryRow)))]
+    }
+    const btn = Object.assign(el('button', 'btn-ghost', 'Hide home machines'), { type: 'button', onclick: toggleHideHome })
+    return [el('div', 'sec-bar', el('h2', '', 'Your machines'), btn), el('div', 'homes', ...hs.map(m => homeCard(m, false)))]
+  })
+}
+function homeSpecRow(m) {
+  const st = homeState(m)
+  const jobList = homeJobList(m)
+  const right = m.running.length
+    ? el('span', 'r', el('span', 'busy-pill', `${m.running.length} busy`), ' ', el('span', `state ${st.cls}`, el('span', 'dot'), st.text))
+    : el('span', `state ${st.cls} r`, el('span', 'dot'), st.text)
+  const meta = [m.disk_free != null && `${m.disk_free}\u00a0GB disk free`, m.uptime_s != null && `up ${span(m.uptime_s)}`].filter(Boolean).join(' \u00b7 ')
+  return makeClickable(el('li', '', el('b', '', m.label), right,
+    el('div', 'wide', homeResources(m, true)),
+    meta ? el('small', 'wide', meta) : null,
+    jobList && el('div', 'wide', jobList)), { type: 'home', id: m.id })
+}
+function homeBoxes() {
+  const hs = homes()
+  put('homeBoxes', [hideHome, wideScreen.matches, jobAnim.ver, hs], () => {
+    if (!hs.length) return []
+    if (hideHome) {
+      const btn = Object.assign(el('button', 'btn-ghost', 'Show home machines'), { type: 'button', onclick: toggleHideHome })
+      return [el('div', 'sec-bar collapsed', el('div', '', el('b', '', 'Your machines'), el('span', 'sec-meta', `${hs.length} hidden`)), btn)]
+    }
+    if (!wideScreen.matches) {
+      const btn = Object.assign(el('button', 'btn-ghost', 'Hide'), { type: 'button', onclick: toggleHideHome })
+      return [el('div', 'card', head('Your machines', btn), el('ul', 'rows', ...hs.map(homeSpecRow)))]
+    }
+    const btn = Object.assign(el('button', 'btn-ghost', 'Hide home machines'), { type: 'button', onclick: toggleHideHome })
+    return [el('div', 'sec-bar', el('h2', '', 'Your machines'), btn), el('div', 'homes', ...hs.map(m => homeCard(m, true)))]
+  })
+}
+
+const place = j => j.kind ? `${kindOf(j.kind).label}, ${account(j.account).name}` : 'Any GPU'
+const jobRow = j => j.home
+  ? el('li', '', el('b', '', homeJobTitle(j)), el('span', 'r', since(j.since)), el('small', '', [also(j), homeOf(j.machine)?.label || j.machine, homeLaneNote(j)].filter(Boolean).join(', ')))
+  : el('li', '', el('b', '', title(j), badge(j) || ''), el('span', 'r', since(j.since)), el('small', '', `${also(j) ? also(j) + ', ' : ''}${place(j)}${memOf(j)}`))
+function running() {
+  const jobs = [...S.running, ...homeRunning()].sort((a, b) => b.since - a.since)
+  const capN = wideScreen.matches ? 6 : 4
+  put('running', [capN, jobs], () => { const [rows, more] = limited('running', jobs, capN, jobRow, () => { drawn.delete('running'); running() })
+    return [head('Running', jobs.length ? 'Newest first' : ''), jobs.length ? el('ul', 'rows', ...rows) : el('p', 'empty', 'No jobs are running.'), more] })
+}
+function waiting() {
+  const hw = homeWaiting(), capN = wideScreen.matches ? 6 : 4
+  put('waiting', [capN, S.waiting, hw, S.kicking], () => {
+    const out = [], gpu = S.waiting.filter(j => j.gpu), cpus = [...new Set(S.waiting.filter(j => !j.gpu).map(j => j.box))]
+    const list = (key, jobs, spot, getTitle) => { let i = 0; const [rows, more] = limited(key, jobs, capN, j => { const li = el('li', '', el('span', 'pos', String(++i)), el('b', '', getTitle ? getTitle(j) : title(j), badge(j) || ''), el('span', 'r', since(j.since)), el('small', '', spot(j))); li.dataset.waitJid = maJobId(j); return li }, () => { drawn.delete('waiting'); waiting() }); return [el('ol', 'rows line', ...rows), more] }
+    out.push(head('Waiting for a GPU', gpu.length ? 'In order' : ''))
+    if (gpu.length) out.push(...list('gpu', gpu, j => `${doing(j)}, ${j.kind ? `for the ${kindOf(j.kind).label} that is on${memOf(j)}` : j.prio === 'background' ? `until a GPU is already on${memOf(j)}` : j.gb > 1 ? `for a GPU with ${gb(j.gb)} free` : 'for any GPU that opens up'}`))
+    else out.push(el('p', 'empty', 'Nobody is waiting.'))
+    const rulesDet = el('details', 'rules-det', el('summary', '', 'Queue rules: High \u203a Normal \u203a Background'), el('p', '', 'Within each priority, first come, first served. While other projects wait, one project gets at most half of a machine\'s job places. Background jobs never turn a GPU on.'))
+    rulesDet.open = opened.has('qrules'); rulesDet.ontoggle = () => rulesDet.open ? opened.add('qrules') : opened.delete('qrules'); rulesDet.firstChild.dataset.k = 'qrules'
+    out.push(rulesDet,
+      S.kicking && el('p', 'kick', 'Pushing is on: a high job may push a background job off its machine. The pushed job goes back in line.'))
+    for (const box of cpus) { const jobs = S.waiting.filter(j => j.box === box && !j.gpu); out.push(head(`Waiting for the ${place(jobs[0]).replace(/^(CPU|Second)/, w => w === 'CPU' ? w : 'second')}`, 'In order'), ...list(box, jobs, doing)) }
+    for (const mid of ['server', 'mac']) {
+      const jobs = hw.filter(j => j.machine === mid)
+      if (jobs.length) out.push(head(`Waiting on ${homeOf(mid)?.label || mid}`, 'In order'), ...list('h-' + mid, jobs, j => [also(j), homeLaneNote(j) || 'heavy queue', j.memory && 'waiting for free memory'].filter(Boolean).join(', '), homeJobTitle))
+    }
+    return out
+  })
+}
+
+const rank = m => { const i = S.kinds.findIndex(k => k.id === m.id); return i < 0 ? 99 : i }
+const machines = () => S.accounts.filter(a => known(a) && a.active).flatMap(a => (a.machines || []).map(m => ({ ...m, account: a.id, stale: a.stale, ts: a.ts }))).sort((a, b) => rank(a) - rank(b))
+const nameOf = m => kindOf(m.id)?.label || (m.kind === 'DEFAULT' ? 'CPU machine' : `${m.accelerator} machine`)
+const rateOf = (m, k) => m.rate ? `${m.rate} units an hour` : k ? `${about(k, k.units, '')} units an hour` : 'Rate not known'
+const specs = k => k ? [k.gpu && k.gpu + (k.vram ? ` (${k.vram} GB)` : ''), k.cores && about(k, k.cores, ' cores'), k.ram && `${k.ram} GB memory`].filter(Boolean).join(', ') : ''
+const slots = (m, k, key) => {
+  const n = Math.max(k.slots, m.running.length), s = el('div', 'slots')
+  s.dataset.maRoot = 'slots'
+  s.dataset.slotMkey = jobAnim.mKeyOfColab(m)
+  s.dataset.slotKey = key || `colab:${m.box || `${m.id}:${m.account}`}`
+  s.dataset.slotAcct = m.account
+  s.dataset.slotBusy = String(m.running.length)
+  s.dataset.slotJids = m.running.map(maJobId).join('\x1f')
+  for (let i = 0; i < n; i++) {
+    const f = el('span', 'slot-fill', el('span', 'slot-hatch'), el('span', 'slot-mark'))
+    f.dataset.ma = 'sf'; f.firstChild.dataset.ma = 'sh'; f.children[1].dataset.ma = 'sm'
+    s.append(el('i', '', f))
+  }
+  return s
+}
+const unread = () => S.accounts.filter(a => known(a) && a.active && !a.machines)
+const blank = () => { const cliA = cli(), dark = cliA.filter(a => !known(a) || a.stale); return dark.length ? `Colab can't be reached for ${dark.map(a => a.name).join(' and ')}, so this may be out of date.` : null }
+const aside = (m, k) => k?.mem && m.known ? { used: m.running.reduce((s, j) => s + (j.gb || 0), 0), of: k.mem } : null      // GPU memory jobs asked for, not measured use
+const slim = m => [m.id, m.account, m.rate, m.started, m.running, m.queue.length, m.known, m.stale, m.stale && m.ts, m.live, m.history && m.history.length && m.history[m.history.length - 1].t]
+const facts = () => [machines().map(slim), unread().map(a => [a.id, a.active, a.stale, a.ts]), blank()]
+const none = () => el('p', 'empty', blank() || 'No machine is on. One starts by itself when a job asks for it.')
+const unreadNote = () => unread().map(a => el('p', 'foot', a.stale ? `${a.name} had ${plural(a.active, 'machine')} on at ${when(a.ts)}. It may have changed since.` : `${a.name} has ${plural(a.active, 'machine')} on. Which kind is not known yet.`))
+function onNow() {
+  put('onNow', [wideScreen.matches, facts()], () => { const ms = machines(), compact = !wideScreen.matches; return [head('Colab machines on', ms.length ? el('a', '', 'All specs') : ''),
+    ms.length ? el('ul', 'rows', ...ms.map(m => { const k = kindOf(m.id), a = aside(m, k)
+      const sub = compact ? [account(m.account).name, a && `${short(a.used)}/${gb(a.of)} GPU mem`].filter(Boolean).join(' \u00b7 ') : [account(m.account).name, specs(k)].filter(Boolean).join(', ')
+      return makeClickable(el('li', '', el('b', '', nameOf(m)), el('span', 'r', m.known && k ? `${m.running.length} of ${k.slots} busy` : ''), el('small', '', sub), el('small', 'r', m.rate ? `${m.rate} an hour` : k ? about(k, k.units, ' an hour') : ''), !compact && a && el('small', 'wide', `${short(a.used)} of ${gb(a.of)} GPU memory set aside`)), { type: 'colab', box: m.box, id: m.id, account: m.account }) })) : unread().length ? null : none(), ...unreadNote(), ms.length && blank() && el('p', 'foot', blank())] })
+  const a = $('#onNow a'); if (a) a.href = '#machines'
+}
+function accounts() {
+  const day = today()
+  put('accounts', [S.accounts.map(a => [a.balance, a.rate, a.active, a.stale, a.ts]), day && day.accounts], () => {
+    const all = S.accounts.filter(known)
+    return [head('Colab units left', all.length ? `${num(all.reduce((s, a) => s + a.balance, 0))} in all` : ''), el('ul', 'rows', ...S.accounts.map(a => {
+      const sub = el('small'), used = day && day.accounts[a.id]
+      if (!known(a)) sub.textContent = 'No number yet'
+      else { if (a.stale || a.slow) sub.append(`Read ${when(a.ts)}. `); sub.append(a.rate > 0 ? `${short(a.rate)} an hour, lasts ${lasting(a.balance / a.rate)}` : a.stale || a.slow ? 'Nothing was on' : 'Nothing on') }
+      return el('li', '', el('b', '', dot(a.id), a.name), el('b', 'r', known(a) ? num(a.balance) : '\u2013'), sub, el('small', 'r', used ? `${num(used)} used today` : ''))
+    }))]
+  })
+}
+
+/* ---------- machines ---------- */
+function memory(m, k) {
+  const a = aside(m, k); if (!a) return []
+  const bar = el('div', 'mem'); for (const j of m.running) if (j.gb) { const i = el('i'); i.style.width = `${Math.min(100, 100 * j.gb / Math.max(a.of, a.used))}%`; bar.append(i) }
+  return [el('h3', '', `${short(a.used)} of ${gb(a.of)} GPU memory set aside`), bar]
+}
+function colabResources(m, k, withSpark) {
+  const lv = m.live, a = aside(m, k), hasGpu = Boolean(k?.gpu || (m.kind && m.kind !== 'DEFAULT'))
+  const item = (cls, lbl, val, bar) => el('div', `res-item k-${cls}`, el('div', 'res-top', el('span', 'res-lbl', el('i'), lbl), el('span', 'res-val', val)), bar || null)
+
+  // Host group: CPU cores + System RAM together in one framed card
+  const cpuCores = lv?.cores || k?.cores
+  const cpuVal = lv?.load != null && cpuCores ? `${num(lv.load, 1)} / ${cpuCores}c` : cpuCores ? `${k?.est && !lv ? '~' : ''}${cpuCores} cores` : '\u2013'
+  const ramTot = lv?.mem_total || k?.ram
+  const ramVal = lv?.mem_used != null && ramTot ? `${short(lv.mem_used)} / ${short(ramTot)}\u00a0GB` : ramTot ? `${k?.est && !lv ? '~' : ''}${short(ramTot)}\u00a0GB` : '\u2013'
+  const hostSpec = [cpuCores && `${k?.est && !lv ? '~' : ''}${cpuCores}c`, ramTot && `${k?.est && !lv ? '~' : ''}${short(ramTot)}\u00a0GB`].filter(Boolean).join(' \u00b7 ')
+  const hostSpark = withSpark ? sparkline(m.history, [{ key: 'cpu', color: 'var(--slate)' }, { key: 'ram', color: 'var(--olive)' }]) : null
+  const hostCard = el('div', 'res-card res-host-card',
+    el('div', 'res-card-hd', el('b', '', 'Host CPU & RAM'), hostSpec && el('span', '', hostSpec)),
+    el('div', 'res-grid',
+      item('cpu', 'CPU', cpuVal, lv?.load != null && cpuCores ? meter(lv.load, cpuCores, true) : null),
+      item('ram', 'RAM', ramVal, lv?.mem_used != null && ramTot ? meter(lv.mem_used, ramTot, true) : null),
+    ),
+    hostSpark,
+  )
+  if (!hasGpu) return el('div', 'res-wrap', hostCard)
+
+  // Graphics card group: GPU compute + VRAM together in one framed card
+  const gpuName = k?.gpu || m.accelerator || 'GPU'
+  const gpuCores = k?.gpu_cores ? `${k.est ? '~' : ''}${k.gpu_cores.toLocaleString('en-CA')} cores` : ''
+  const gpuVal = lv?.gpu_pct != null ? `${lv.gpu_pct}%` : 'Idle'
+  const gpuItem = item('gpu', 'GPU', gpuVal, lv?.gpu_pct != null ? meter(lv.gpu_pct, 100, true) : null)
+
+  const vTot = lv?.vram_total || k?.vram
+  let vramItem
+  if (lv?.vram_used != null && vTot) {
+    vramItem = item('vram', 'VRAM', `${short(lv.vram_used)} / ${short(vTot)}\u00a0GB`, meter(lv.vram_used, vTot, true))
+  } else if (a) {
+    const bar = el('div', 'mem slim')
+    for (const j of m.running) if (j.gb) { const i = el('i'); i.style.width = `${Math.min(100, 100 * j.gb / Math.max(a.of, a.used))}%`; bar.append(i) }
+    const vLbl = vTot ? `${short(a.used)}/${short(a.of)}\u00a0GB (${vTot}G)` : `${short(a.used)}/${short(a.of)}\u00a0GB`
+    vramItem = item('vram', 'VRAM', vLbl, bar)
+  } else if (vTot) {
+    vramItem = item('vram', 'VRAM', `${vTot}\u00a0GB`)
+  }
+  const gpuSpark = withSpark ? sparkline(m.history, [{ key: 'gpu', color: 'var(--mustard)' }, { key: 'vram', color: 'var(--primary)' }]) : null
+  const gpuCard = el('div', 'res-card res-gpu-card',
+    el('div', 'res-card-hd', el('b', '', gpuName), gpuCores && el('span', '', gpuCores)),
+    el('div', 'res-grid', gpuItem, vramItem),
+    gpuSpark,
+  )
+  return el('div', 'res-wrap', hostCard, gpuCard)
+}
+function colabCard(m, inModal, idx = 0) {
+  const k = kindOf(m.id), dl = el('dl', 'specs-foot'), add = (t, v) => v && dl.append(el('div', '', el('dt', '', t), el('dd', '', v)))
+  if (k) { add('GPU', k.gpu); add('GPU cores', k.gpu_cores && `${k.est ? '~' : ''}${k.gpu_cores.toLocaleString('en-CA')}`); add('VRAM', k.vram && `${k.vram} GB`); add('CPU cores', about(k, k.cores, '')); add('RAM', about(k, k.ram, ' GB')) } else add('GPU', m.kind === 'DEFAULT' ? null : m.accelerator)
+  add('Cost', rateOf(m, k)); add('On for', m.started ? since(m.started) : null)
+  if (inModal && m.box) add('Runtime', m.box.replace(/^pool-/, ''))
+  const st = el('span', 'state on', el('span', 'dot'), m.stale ? `On at ${when(m.ts)}` : 'On')
+  const closeBtn = inModal ? Object.assign(el('button', 'modal-close', 'Close \u00d7'), { type: 'button', onclick: closeZoom }) : null
+  const bar = el('div', 'bar', inModal && el('span', 'bar-title', 'Colab machine'), closeBtn); if (m.kind === 'DEFAULT') bar.style.background = 'var(--slate)'
+  const mKey = `${inModal ? 'zm' : 'mb'}:colab:${m.box || `${m.id}:${m.account}:${idx}`}`
+  const top = el('div', 'top', el('div', '', el('h2', '', nameOf(m)), el('p', 'soft', dot(m.account), account(m.account).name), st), machinePic(m, k, mKey)); top.lastChild.style.width = inModal ? '96px' : '84px'
+  const jobList = m.known ? colabJobList(m, inModal) : null
+  const card = el('article', 'card box', bar, top,
+    colabResources(m, k, inModal),
+    ...(m.known && k ? [el('h3', '', `${m.running.length} of ${k.slots} job places busy`), slots(m, k, `${mKey}:slots`),
+      jobList || el('p', 'soft', 'No job right now. It turns off by itself when idle.')]
+      : [el('p', 'soft', 'Started by another tool, so the job name is not known.')]),
+    dl)
+  return inModal ? card : makeClickable(card, { type: 'colab', box: m.box, id: m.id, account: m.account })
+}
+function renderZoom() {
+  if (!zoomTarget || !S) return
+  const body = $('#zoomBody')
+  if (zoomTarget.type === 'home') {
+    const m = homeOf(zoomTarget.id)
+    if (!m) return closeZoom()
+    const sig = JSON.stringify(['home', jobAnim.ver, m])
+    if (sig === zoomSig) return
+    zoomSig = sig
+    patchChildren(body, [homeCard(m, true, true)])
+    machineAnim.sync()
+  } else if (zoomTarget.type === 'colab') {
+    const ms = machines()
+    const m = ms.find(x => (zoomTarget.box && x.box === zoomTarget.box) || (x.id === zoomTarget.id && x.account === zoomTarget.account))
+    if (!m) return closeZoom()
+    const sig = JSON.stringify(['colab', jobAnim.ver, slim(m)])
+    if (sig === zoomSig) return
+    zoomSig = sig
+    patchChildren(body, [colabCard(m, true)])
+    machineAnim.sync()
+  }
+}
+function colabJobList(m, inModal) {
+  const mkey = jobAnim.mKeyOfColab(m)
+  const liveRun = (m.running || []).map(j => ({ ...j, w: false, _jid: maJobId(j) }))
+  const liveIds = new Set(liveRun.map(j => j._jid))
+  const lingers = jobAnim.lingerFor(mkey, liveIds)
+  const waits = (m.queue || []).map(j => ({ ...j, w: true, _jid: maJobId(j) }))
+  if (!liveRun.length && !lingers.length && !waits.length) return null
+  const rows = []
+  for (const j of liveRun) {
+    const kindLabel = KIND_OF_WORK[j.what] || ''
+    const li = el('li', '',
+      el('div', 'cj-main',
+        el('span', 'cj-name', title(j)), also(j) && el('span', 'cj-meta', also(j)),
+        badge(j),
+        j.gb > 1 && el('span', 'cj-gb', gb(j.gb)),
+        j.info?.starting ? el('span', 'cj-meta', 'Getting ready') : kindLabel && !(inModal && j.what === 'job') && el('span', 'cj-meta', kindLabel), !inModal && useNote(j)),
+      el('span', 'cj-time', since(j.since)), inModal && jobUse(j), inModal && jobFacts(j))
+    rows.push(jobAnim.decorateRow(li, mkey, j._jid, jobAnim.stateOf(mkey, j._jid), false))
+  }
+  for (const e of lingers) {
+    const j = e.job
+    const li = el('li', '',
+      el('div', 'cj-main',
+        el('span', 'cj-name', title(j)), also(j) && el('span', 'cj-meta', also(j)),
+        badge(j),
+        j.gb > 1 && el('span', 'cj-gb', gb(j.gb))),
+      jobAnim.endRight(e))
+    rows.push(jobAnim.decorateRow(li, mkey, e.jid, e, true))
+  }
+  for (const j of waits) {
+    const kindLabel = KIND_OF_WORK[j.what] || ''
+    const li = el('li', '',
+      el('div', 'cj-main',
+        el('span', 'wait-tag', 'Wait'),
+        el('span', 'cj-name', title(j)), also(j) && el('span', 'cj-meta', also(j)),
+        badge(j),
+        j.gb > 1 && el('span', 'cj-gb', gb(j.gb)),
+        kindLabel && !(inModal && j.what === 'job') && el('span', 'cj-meta', kindLabel)),
+      el('span', 'cj-time', since(j.since)), inModal && jobFacts(j))
+    li.dataset.waitJid = j._jid
+    li.dataset.k = `w:${j._jid}`
+    rows.push(li)
+  }
+  return el('ul', 'colab-jobs', ...rows)
+}
+function boxes() {
+  put('boxes', [wideScreen.matches, jobAnim.ver, facts()], () => {
+    const ms = machines()
+    if (!wideScreen.matches) {
+      const row = (m, idx) => {
+        const k = kindOf(m.id)
+        const info = [account(m.account).name, k && k.gpu, rateOf(m, k).replace(' units an hour', '/h')].filter(Boolean).join(' \u00b7 ')
+        const bar = m.known && k ? slots(m, k, `mob:colab:${m.box || `${m.id}:${m.account}:${idx}`}:slots`) : null; if (bar) bar.classList.add('slim')
+        const statusEl = m.known && k
+          ? (m.running.length ? el('span', 'busy-pill r', `${m.running.length}/${k.slots} busy`) : el('span', 'r soft', `0/${k.slots} idle`))
+          : el('span', 'r', 'On')
+        const jobList = m.known ? colabJobList(m) : null
+        return makeClickable(el('li', '', el('b', '', dot(m.account), nameOf(m)),
+          statusEl,
+          el('small', 'wide', info, ...(m.started ? [' \u00b7 up ', since(m.started)] : [])),
+          el('div', 'wide', colabResources(m, k)),
+          bar && el('div', 'wide', bar),
+          jobList ? el('div', 'wide', jobList) : (m.known ? el('small', 'wide', 'Idle, turns off by itself') : el('small', 'wide', 'Started by another tool'))),
+          { type: 'colab', box: m.box, id: m.id, account: m.account })
+      }
+      return [el('div', 'card', head('Colab machines on', ms.length ? `${ms.length} on` : ''),
+        ms.length ? el('ul', 'rows', ...ms.map(row)) : unread().length ? null : none(), ...unreadNote(), ms.length && blank() && el('p', 'foot', blank()))]
+    }
+    return [
+      ms.length ? el('div', 'boxes', ...ms.map((m, idx) => colabCard(m, false, idx)))
+      : unread().length ? null : el('div', 'card', el('div', 'head', el('h2', '', 'Colab machines on')), none()), ...unreadNote(), ms.length && blank() && el('p', 'foot', blank())] })
+}
+function kinds() {
+  const ms = machines(), dark = cli().some(a => !known(a) || a.stale || (a.active && !a.machines))
+  put('kinds', [small.matches, S.kinds, ms.map(m => [m.id, m.account]), dark, S.refused], () => {
+    if (small.matches) {
+      const row = (k, i) => {
+        const on = ms.filter(m => m.id === k.id), no = S.refused[k.id], gpu = !k.id.startsWith('cpu')
+        const st = el('span', 'state ' + (on.length ? 'on' : 'off') + ' r', el('span', 'dot'), on.length ? `On${on.length > 1 ? ` (${on.length})` : ''}` : dark ? 'Not known' : 'Off')
+        const bits = [
+          k.gpu ? `${k.gpu}${k.gpu_cores ? ` (${k.est ? '~' : ''}${k.gpu_cores.toLocaleString('en-CA')} GPUc)` : ''}` : null,
+          k.vram ? `${k.vram}\u00a0GB VRAM` : null,
+          k.cores ? `${k.est ? '~' : ''}${k.cores} CPUc` : null,
+          k.ram ? `${k.est ? '~' : ''}${k.ram}\u00a0GB RAM` : null,
+          k.units != null ? `${k.est ? '~' : ''}${k.units}/h` : null,
+          `${k.slots} spots`,
+          !on.length && no && nowS() - no < 6 * 3600 ? `none free ${when(no)}` : null].filter(Boolean).join(' \u00b7 ')
+        return el('li', '', el('b', '', k.label), st, el('small', 'wide', bits))
+      }
+      return [head('Colab specs', 'GPU order tried'), el('ul', 'rows', ...S.kinds.map(row)),
+        el('p', 'foot', '"~" = estimate until measured.')]
+    }
+    const cell = (l, v, c) => { const t = el('td', c, v); if (l) t.dataset.l = l; return t }
+    const cells = (k, i) => { const on = ms.filter(m => m.id === k.id), no = S.refused[k.id], gpu = !k.id.startsWith('cpu')
+      const st = el('span', 'state ' + (on.length ? 'on' : 'off'), el('span', 'dot'), on.length ? `On${on.length > 1 ? ` (${on.length})` : ''}` : dark ? 'Not known' : 'Off')
+      const last = cell('Status', st); if (!on.length && no && nowS() - no < 6 * 3600) last.append(el('br'), el('small', '', `None free at ${when(no)}`))
+      return el('tr', '', el('td', '', el('b', '', k.label), el('br'), el('small', '', gpu ? k.id === 't4' ? 'Stands in when no other GPU is free' : `GPU choice ${i + 1}` : k.id === 'cpu' ? 'Checks, builds and other projects' : 'Starts when the first is busy')),
+        cell('GPU', k.gpu ? `${k.gpu}${k.gpu_cores ? ` (${k.est ? '~' : ''}${k.gpu_cores.toLocaleString('en-CA')}c)` : ''}` : 'None', 'keep'), cell('VRAM', k.vram ? `${k.vram} GB` : '\u2013', 'num'), cell('CPU cores', about(k, k.cores, ''), 'num'), cell('RAM', about(k, k.ram, ' GB'), 'num'), cell('Units/h', about(k, k.units, ''), 'num'), cell('Spots', String(k.slots), 'num'), last) }
+    return [head('Colab machines and specs', 'GPUs in the order they are tried. "None free" is Colab\'s answer.'), el('table', 'fold', el('thead', '', el('tr', '', ...['Machine', 'GPU', 'VRAM', 'CPU cores', 'RAM', 'Units/h', 'Spots', 'Status'].map((h, i) => el('th', i > 1 && i < 7 ? 'num' : '', h)))), el('tbody', '', ...S.kinds.map(cells))),
+      el('p', 'foot', '"About" means nobody has measured it yet. The other numbers were measured in 2026.')]
+  })
+}
+
+/* ---------- usage ---------- */
+let view = 'hours', day = null
+const hourName = t => new Date(t * 1000).toLocaleTimeString('en-CA', { hour: 'numeric', hour12: true }).replace(/\s?a\.m\./, ' AM').replace(/\s?p\.m\./, ' PM')
+const dayName = (d, long) => { const x = new Date(d + 'T12:00'); return long && sameDay(x, new Date(nowS() * 1000)) ? 'Today' : x.toLocaleDateString('en-CA', long ? { weekday: 'short', month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric' }) }
+function step(most) { const raw = most / 4, p = 10 ** Math.floor(Math.log10(raw)); return [1, 2, 2.5, 5, 10].map(x => x * p).find(x => x >= raw) }
+function chart(force) {
+  const hours = view === 'hours'
+  const bars = hours ? S.hours.map(h => ({ ...h, name: `${hourName(h.t)} to ${hourName(h.t + 3600)}`, tick: hourName(h.t) })) : [...S.days].reverse().map(d => ({ accounts: d.accounts, used: d.used, known: true, name: dayName(d.day, true), tick: dayName(d.day) }))
+  put('chart', [view, bars], () => {
+    const pick = el('div', 'pick', ...[['hours', 'By hour'], ['days', 'By day']].map(([v, t]) => { const b = el('button', '', t); b.dataset.k = v; b.setAttribute('aria-pressed', v === view); b.onclick = () => { view = v; chart() }; return b }))
+    if (!S.days.length) return [head('Units used'), el('p', 'empty', 'No use recorded yet.')]
+    const most = Math.max(...bars.map(b => b.used), .04), by = step(most), top = Math.ceil(most / by - 1e-9) * by, plot = el('div', 'plot'), cols = el('div', 'cols')
+    for (let v = 0; v <= top + 1e-9; v += by) { const g = el('div', 'grid', el('span', '', short(v))); g.style.bottom = `${100 * v / top}%`; plot.append(g) }
+    const every = Math.ceil(bars.length / 6), ticks = el('div', 'ticks')
+    bars.forEach((b, i) => { const c = el('button', 'col' + (b.known ? '' : ' none')); c.type = 'button'; c.dataset.k = 'c' + i
+      c.setAttribute('aria-label', b.known ? `${b.name}: ${num(b.used)} units` : `${b.name}: not counted yet`)
+      for (const a of S.accounts) if (b.accounts[a.id] > 0) { const s = el('i'); s.style.cssText = `height:calc(${100 * b.accounts[a.id] / top}%);background:var(--${a.id})`; c.append(s) }
+      const tell = () => { const t = $('#tip'), r = c.getBoundingClientRect(); t.replaceChildren(el('p', 'soft', b.name), ...(b.known ? [...S.accounts.filter(a => b.accounts[a.id] > 0).map(a => el('div', '', el('span', '', dot(a.id), a.name), el('b', '', num(b.accounts[a.id])))), el('div', '', el('span', '', 'Units used'), el('b', '', num(b.used)))] : ['Counting had not started']))
+        t.hidden = false; t.style.left = `${Math.max(8, Math.min(innerWidth - t.offsetWidth - 8, r.left + r.width / 2 - t.offsetWidth / 2))}px`; t.style.top = `${Math.max(8, r.top - t.offsetHeight - 6)}px` }
+      c.onpointerenter = c.onfocus = c.onclick = tell; c.onpointerleave = c.onblur = () => { $('#tip').hidden = true }
+      cols.append(c); ticks.append(el('span', '', (bars.length - 1 - i) % every ? '' : b.tick)) })
+    plot.append(cols)
+    const used = S.accounts.filter(a => bars.some(b => b.accounts[a.id] > 0))
+    const table = el('table', '', el('thead', '', el('tr', '', el('th', '', hours ? 'Hour' : 'Day'), ...used.map(a => el('th', 'num', a.name.split('.')[0])), el('th', 'num', 'All'))),
+      el('tbody', '', ...[...bars].reverse().filter(b => b.known).map(b => el('tr', '', el('td', '', b.tick), ...used.map(a => el('td', 'num', num(b.accounts[a.id] || 0))), el('td', 'num', num(b.used))))))
+    const det = el('details', '', el('summary', '', 'Show the numbers'), table); det.open = opened.has('numbers'); det.ontoggle = () => det.open ? opened.add('numbers') : opened.delete('numbers'); det.firstChild.dataset.k = 'numbers'
+    $('#tip').hidden = true
+    return [head('Units used', pick), used.length ? el('div', 'key', ...used.map(a => el('span', '', dot(a.id), a.name))) : null, plot, ticks, S.since ? el('p', 'foot', `Counting started ${when(S.since)}.`) : null, det]
+  }, force)
+}
+const minuteOf = t => new Date(t * 1000).toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' }).replace(/\s?a\.m\./, ' AM').replace(/\s?p\.m\./, ' PM')
+// One bar per day, midnight to midnight. names: what the levels 0, 1 and 2 of a stretch mean, in the key and in words.
+function dayBars(id, title, list, key, names, note, foot) {
+  put(id, list, () => {
+    if (!list.length) return [head(title), el('p', 'empty', 'Nothing measured yet.')]
+    const [rows, more] = limited(id, list, 7, d => {
+      const day = d.end - d.start, on = d.spans.filter(x => x[2])
+      const strip = el('div', 'wide daystrip', ...d.spans.map(([a, b, l]) => { const i = el('i', ['off', '', 'gpu'][l]); i.style.left = `${100 * (a - d.start) / day}%`; i.style.width = `${100 * (b - a) / day}%`; i.title = `${minuteOf(a)} to ${minuteOf(b)}: ${names[l]}`; return i }))
+      strip.setAttribute('role', 'img'); strip.setAttribute('aria-label', on.length > 20 ? `${on.length} stretches, ${span(d.on)} in all` : on.length ? on.map(([a, b, l]) => `${minuteOf(a)} to ${minuteOf(b)}, ${names[l]}`).join('; ') : names[0])
+      const unknown = nowS() < d.end ? 0 : day - d.measured
+      return el('li', '', el('b', '', dayName(d.day, true)), el('b', 'r', span(d.on)), strip, el('small', 'wide', [...note(d, unknown), unknown >= 1200 && `${span(unknown)} not measured`].filter(Boolean).join(', '))) }, () => { drawn.delete(id); draw() })
+    return [head(title, 'Midnight to midnight'), el('div', 'key', ...[['gpu', 2], ['', 1], ['off', 0], ['none', 3]].map(([c, i]) => el('span', '', el('span', 'sw ' + c), key[i]))), el('ul', 'rows', ...rows), more, el('p', 'foot', foot)] })
+}
+function onHours() {
+  dayBars('onHours', 'Hours Colab was on', S.on_hours || [], ['Off', 'CPU only', 'With a GPU', 'Not measured'], ['off', 'CPU only', 'with a GPU'],
+    (d, unknown) => { const off = d.measured - d.on; return [d.gpu >= 60 ? `${span(d.gpu)} with a GPU` : 'No GPU', off >= 60 ? `off for ${span(off)}` : unknown < 1200 && 'never off'] },
+    'On means at least one Colab machine was up, working or not, on any of your accounts. Read every 5 minutes, so each start and stop can be off by that much.')
+}
+function waitDays() {
+  dayBars('waitDays', 'Time jobs waited', S.wait_days || [], ['Nobody waiting', 'For a CPU', 'For a GPU', 'Not measured'], ['nobody waiting', 'waiting for a CPU', 'waiting for a GPU'],
+    d => d.on ? [`Longest wait ${span(d.longest)}`, `${plural(d.over_minute, 'job')} waited over a minute`, d.still && `${d.still} still waiting`] : ['No waiting'],
+    'The time at least one job was in line. Jobs waiting together count once. A wait past midnight is split in the bars; its full length counts on the day it ended.')
+}
+function projects() {
+  if (!S.days.some(d => d.day === day)) day = null
+  const d = S.days.find(x => x.day === day) || S.days[0]
+  put('projects', [d, S.days.map(x => x.day)], () => {
+    if (!d) return [head('By project'), el('p', 'empty', 'No use recorded yet.')]
+    const sel = el('select', '', ...S.days.map(x => { const o = el('option', '', dayName(x.day, true)); o.value = x.day; o.selected = x.day === d.day; return o })); sel.dataset.k = 'day'; sel.setAttribute('aria-label', 'Day'); sel.onchange = () => { day = sel.value; projects() }
+    const row = (c, a, b, u) => el('tr', c, el('td', '', a), el('td', 'num', b), el('td', 'num', u)), body = el('tbody')
+    for (const p of d.projects) { body.append(row('', el('b', '', p.name), String(p.jobs), tiny(p.units)))
+      if (p.parts.length > 1) { const [rows, more] = limited(d.day + p.name, p.parts, 5, q => row('part', q.name, String(q.jobs), tiny(q.units)), () => { drawn.delete('projects'); projects() })
+        body.append(...rows); if (more) { const t = el('td', '', more); t.colSpan = 3; t.style.padding = 0; t.style.border = 0; more.style.border = 0; body.append(el('tr', '', t)) } } }
+    const rest = d.used - d.estimated; if (rest >= .01) body.append(row('', 'Idle time and other tools', '', num(rest)))
+    const h = head('By project'); h.append(sel); h.style.alignItems = 'center'
+    return [h, el('table', '', el('thead', '', el('tr', '', el('th', '', 'Project'), el('th', 'num', 'Jobs'), el('th', 'num', 'Units'))), body), el('p', 'foot', `${num(d.used)} units used that day. The split by project is estimated from job times.`)]
+  })
+}
+function recent() {
+  put('recent', S.recent, () => { const [rows, more] = limited('recent', S.recent, 6, j => { const end = el('span', j.ok === false ? 'fail' : '', j.kicked ? 'Pushed off' : j.ok == null ? 'Ended' : j.ok ? 'Finished' : 'Failed')
+      return el('li', '', el('b', '', title(j)), el('span', 'r', end), el('small', '', [also(j), when(j.at), j.kind && kindOf(j.kind).label, j.took != null && `took ${span(j.took)}`, j.waited >= 5 && `${span(j.waited)} of it waiting`].filter(Boolean).join(', ')), el('small', 'r', j.units == null ? '' : j.units < .01 ? 'under 0.01 units' : `about ${num(j.units)} units`)) }, () => { drawn.delete('recent'); recent() })
+    return [head('Last finished Colab jobs', rows.length ? 'Newest first' : ''), rows.length ? el('ul', 'rows', ...rows) : el('p', 'empty', 'No finished jobs yet.'), more] })
+}
+function homeRecent() {
+  const list = S.home?.recent || [], w = S.home?.week
+  put('homeRecent', [list, w], () => {
+    const [rows, more] = limited('homeRecent', list, 6, j => {
+      const end = el('span', j.ok === false ? 'fail' : '', j.status)
+      const who = [also(j), when(j.at), homeOf(j.machine)?.label || j.machine, homeLaneNote(j), j.took != null && `ran ${span(j.took)}`, j.waited >= 10 && `waited ${span(j.waited)}`].filter(Boolean).join(', ')
+      return el('li', '', el('b', '', homeJobTitle(j)), el('span', 'r', end), el('small', '', who), el('small', 'r', j.peak_gb != null ? `${short(j.peak_gb)}\u00a0GB peak` : ''))
+    }, () => { drawn.delete('homeRecent'); homeRecent() })
+    const summary = w && (w.jobs || w.offloaded) ? el('p', 'foot', `Last 7 days${w.since ? ` (since ${when(w.since)})` : ''}: ${plural(w.jobs, 'heavy job')}, ${span(w.waited_s)} waited${w.memory ? `, ${w.memory} stopped for memory` : ''}${w.limit ? `, ${w.limit} past limit` : ''}. ${plural(w.offloaded, 'job')} offloaded to the PC or MacBook.`) : null
+    return [head('Last finished local jobs', rows.length ? 'Server, PC and MacBook' : ''), rows.length ? el('ul', 'rows', ...rows) : el('p', 'empty', 'No recent local jobs recorded.'), more, summary]
+  })
+}
+
+/* ---------- the gate: heavy work that agents started without `compute` ---------- */
+const AGENT = { agy: 'Antigravity', claude: 'Claude', codex: 'Codex', left: 'Left running by an agent' }
+const mbOf = mb => mb >= 1000 ? gb(mb / 1024) : `${mb}\u00a0MB`
+function gate() {
+  const g = S.gate; if (!g) return
+  const off = g.mode === 'off' || !g.watching, state = off ? 'Off' : g.mode === 'enforce' ? 'Limiting' : 'Recording'
+  const none = off && !g.since ? 'Recording has not started yet.' : ''
+  put('gateTiles', [state, g.heavy, g.doors, g.through], () => [['Gate', state], ['Heavy jobs that skipped it, 24 h', g.heavy], ['Other ways around it, 24 h', g.doors], ['Jobs that went through it, 24 h', g.through ?? '\u2013']]
+    .map(([k, v]) => el('div', 'tile', el('p', '', k), el('b', 'n', String(v)))))
+  const now = g.runs.filter(r => r.running)
+  put('gateRuns', [g.runs, none], () => {
+    const [rows, more] = limited('gateRuns', g.runs, 8, r => {
+      const end = r.running ? el('span', '', 'Running ', since(r.began)) : el('span', '', r.took ? `Ran ${span(r.took)}` : 'Ended')
+      return el('li', '', el('b', '', r.command + (r.place ? ` \u00b7 ${r.place}` : '')), end,
+        el('small', '', [when(r.at), AGENT[r.agent] || r.agent, r.chat].filter(Boolean).join(', ')),
+        el('small', 'r', [r.why === 'memory' ? mbOf(r.mb) : `${num(r.cores, 1)} cores`, r.limited && 'limited', r.allowed && 'allowed'].filter(Boolean).join(', ')))
+    }, () => { drawn.delete('gateRuns'); gate() })
+    return [head('Heavy jobs that skipped the gate', now.length ? `${now.length} running now` : rows.length ? 'Last 7 days, newest first' : ''),
+      rows.length ? el('ul', 'rows', ...rows) : el('p', 'empty', none || 'None seen in the last 7 days.'), more,
+      el('p', 'foot', `Heavy means more than one full core for 20 seconds, or more than 1.5\u00a0GB of memory. ${g.mode === 'enforce' ? 'These jobs now run slowly, in one small shared allowance.' : 'Nothing is slowed down or stopped while it only records.'}`)]
+  })
+  put('gateGroups', [g.groups, none], () => {
+    const [rows, more] = limited('gateGroups', g.groups, 8, r => el('li', '', el('b', '', r.command + (r.place ? ` \u00b7 ${r.place}` : '')), el('span', 'r n', plural(r.times, 'time')),
+      el('small', '', [AGENT[r.agent] || r.agent, plural(r.chats, 'chat'), r.door && (r.command.startsWith('ssh ') ? 'direct connection' : 'older command')].filter(Boolean).join(', ')),
+      el('small', 'r', r.door ? '' : `up to ${num(r.cores, 1)} cores, ${mbOf(r.mb)}`)), () => { drawn.delete('gateGroups'); gate() })
+    return [head('Who skipped it', rows.length ? 'Last 24 hours' : ''), rows.length ? el('ul', 'rows', ...rows) : el('p', 'empty', none || 'Nobody in the last 24 hours.'), more]
+  })
+}
+
+/* ---------- what is wrong, and how fresh it is ---------- */
+let lost = false
+function trouble(t) { $('#trouble').hidden = !t; if ($('#trouble').textContent !== t) $('#trouble').textContent = t }
+function health() {
+  const bad = cli().filter(a => known(a) && a.stale), miss = S.accounts.filter(a => !known(a))
+  if (!lost) trouble([bad.length && `Can't reach Colab for ${bad.map(a => a.name).join(' and ')}. Showing the last numbers it gave.`,
+    miss.length === S.accounts.length ? 'No numbers from Colab yet.' : miss.length && `No number yet for ${miss.map(a => a.name).join(' and ')}.`].filter(Boolean).join(' '))
+  fresh()
+}
+function fresh() {
+  const ts = cli().filter(known).map(a => a.ts); if (!ts.length) return $('#fresh').textContent = ''
+  const s = nowS() - Math.min(...ts); $('#fresh').textContent = s < 90 ? 'Units read just now' : s < 3600 ? `Units read ${Math.round(s / 60)} min ago` : `Units read ${when(Math.min(...ts))}`
+}
+setInterval(() => { if (!S || document.hidden) return; for (const e of document.querySelectorAll('[data-since]')) { const t = span(nowS() - e.dataset.since); if (e.textContent !== t) e.textContent = t } fresh() }, 1000)
+
+/* ---------- the workshop (src/workshop.js): what the machines do now, as workers. Loaded when its tab is first opened. ---------- */
+let shop = null, asked = false
+function scene() {
+  const cli = S.accounts.filter(a => !a.slow), blind = cli.some(a => a.balance == null || a.stale), ms = cli.filter(a => !a.stale && a.active).flatMap(a => a.machines || [])
+  const some = cli.some(a => !a.stale && a.active && !a.machines), rate = cli.reduce((s, a) => s + (a.stale ? 0 : a.rate || 0), 0)
+  if (some && S.refreshing && shop && shop.frames) return                          // kinds arrive with the next reading, seconds away
+  const kind = gpu => { const l = ms.filter(m => (m.kind !== 'DEFAULT') === gpu); return l.length ? { rate: l.every(m => m.rate) ? l.reduce((s, m) => s + m.rate, 0) : 0, known: l.some(m => m.known), running: l.flatMap(m => m.running), queue: S.waiting.filter(j => j.gpu === gpu) } : null }
+  const day = S.days.find(d => sameDay(new Date(d.day + 'T12:00'), new Date(nowS() * 1000)))
+  return { now: nowS, used: day ? day.used : blind ? null : 0, rate, gpu: kind(true), cpu: kind(false), done: S.done, mode: ms.length ? 'live' : blind || some ? 'unknown' : 'idle' }
+}
+function show() {
+  if (tab() !== 'workshop' || !S) return
+  if (!asked) { asked = true; import('./assets/workshop.js').then(m => m.create($('#shop'))).then(s => { shop = s; show() }).catch(e => { console.warn(e.message); $('#shop').hidden = true; $('#plain').className = 'card box' }) }
+  const d = scene(); if (!d) return
+  $('#total').textContent = d.used == null ? 'Not known yet' : `${num(d.used)} units used today`; $('#burn').textContent = d.mode === 'unknown' ? "Can't tell what is running right now." : d.rate ? `${num(d.rate)} an hour now` : 'Nothing is running.'
+  if (shop) shop.update(d)
+}
+
+/* ---------- pages ---------- */
+const TABS = ['overview', 'machines', 'gate', 'usage', 'workshop'], tab = () => TABS.find(t => '#' + t === location.hash) || TABS[0]
+function go() {
+  const t = tab(); $('#tip').hidden = true
+  for (const p of document.querySelectorAll('[data-tab]')) p.hidden = p.dataset.tab !== t
+  for (const a of document.querySelectorAll('nav a')) a.hash === '#' + t ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')
+  $('#title').textContent = cap(t); document.title = `${cap(t)} - Compute`; jobAnim.clearSlips(); S ? draw() : show()
+}
+addEventListener('hashchange', () => { go(); scrollTo(0, 0) }); addEventListener('scroll', () => { $('#tip').hidden = true }, { passive: true })
+function draw() { jobAnim.reconcile(S); health(); drawing(); tiles(); homeNow(); running(); waiting(); onNow(); accounts(); homeBoxes(); boxes(); kinds(); chart(); onHours(); waitDays(); projects(); recent(); homeRecent(); gate(); show(); renderZoom(); machineAnim.sync(); jobAnim.afterDraw() }
+go()
+
+/* ---------- keep it fresh, only while someone looks ---------- */
+let timer = 0, busy = false
+async function load() {
+  if (busy) return
+  clearTimeout(timer); if (document.hidden) return
+  busy = true; let next = 1000
+  try {
+    const r = await fetch('api/state', { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(20000) })
+    if (r.type === 'opaqueredirect' || r.status === 401 || r.status === 403) {       // the sign-in ran out
+      lost = true; jobAnim.onDisconnect(); $('#trouble').replaceChildren('Your sign-in ran out. ', Object.assign(el('a', '', 'Sign in again'), { href: location.pathname })); $('#trouble').hidden = false
+      return
+    }
+    if (!r.ok) throw 0
+    const wasLost = lost
+    S = await r.json(); skew = Date.now() / 1000 - S.now; lost = false
+    if (wasLost) jobAnim.onReconnect()
+    draw()
+  } catch {
+    lost = true; jobAnim.onDisconnect(); trouble(S ? `Can't reach the server. These numbers are from ${when(S.now)}.` : `Can't reach the server. Trying again.`); next = 5000
+  } finally { busy = false; if (!document.hidden) timer = setTimeout(load, next) }
+}
+document.addEventListener('visibilitychange', () => { jobAnim.onVis(); machineAnim.onVis(); if (document.hidden) clearTimeout(timer); else load() })
+load()
+</script>
+</body>
+</html>

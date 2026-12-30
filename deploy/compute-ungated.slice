@@ -1,0 +1,9 @@
+[Unit]
+Description=Shared small allowance for heavy agent commands that skipped compute
+
+[Slice]
+CPUAccounting=yes
+MemoryAccounting=yes
+CPUQuota=100%
+MemoryMax=1536M
+MemorySwapMax=256M

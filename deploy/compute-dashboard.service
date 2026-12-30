@@ -1,0 +1,13 @@
+[Unit]
+Description=Compute pool dashboard (127.0.0.1:8845)
+
+[Service]
+ExecStart=/usr/bin/python3 %h/compute-pool/dashboard/server.py
+Environment=PORT=8845 PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=5
+MemoryMax=300M
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

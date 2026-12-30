@@ -1,0 +1,17 @@
+[Unit]
+Description=Compute connector: lets Claude chats run jobs through the scheduler (127.0.0.1:8426)
+After=network.target computed.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+WorkingDirectory=%h/compute-pool/mcp
+ExecStart=%h/compute-pool/mcp/.venv/bin/compute-mcp
+EnvironmentFile=%h/.config/compute-pool/mcp.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

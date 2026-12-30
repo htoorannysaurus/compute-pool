@@ -1,0 +1,14 @@
+Host pool-*
+  User root
+  # the same key as COLAB_SSH_KEY in config.env
+  IdentityFile ~/.ssh/colab_pool
+  IdentitiesOnly yes
+  StrictHostKeyChecking no
+  UserKnownHostsFile /dev/null
+  LogLevel ERROR
+  ServerAliveInterval 30
+  ServerAliveCountMax 6
+  ControlMaster auto
+  ControlPath ~/.cache/colab-remote/cm-%n
+  ControlPersist 15m
+  ProxyCommand "${COLAB_REMOTE_DIR:-$HOME/compute-pool/colab}/proxy.sh" %n

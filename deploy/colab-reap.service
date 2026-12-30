@@ -1,0 +1,7 @@
+[Unit]
+Description=Stop idle Colab runtimes and note the units left
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/colab-run reap
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
