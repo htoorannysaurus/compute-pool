@@ -492,3 +492,54 @@ func TestServerOnlyPool(t *testing.T) {
 		}
 	}
 }
+
+func TestColabCPU2OnlyTakesOverflow(t *testing.T) {
+	d, sock := startTestDaemon(t)
+	d.UpdateNodeTelemetry("pool-cpu-1", func(n *NodeLive) { n.Warm = true })
+	d.UpdateNodeTelemetry("pool-cpu2-1", func(n *NodeLive) { n.Warm = true })
+	var nodes []string
+	for i := 0; i < 3; i++ {
+		l, err := AcquireLease(sock, Request{Project: "app", Caller: "test", NodeHint: "colab-cpu", CPUs: 4, Privacy: "cloud-ok"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		nodes = append(nodes, l.Assign.Node)
+	}
+	if s := strings.Join(nodes, " "); s != "pool-cpu-1 pool-cpu-1 pool-cpu2-1" {
+		t.Fatalf("both warm: got %s, want the first two on pool-cpu-1 and the third on pool-cpu2-1", s)
+	}
+}
+
+func TestServerFallbackSkipsJobsThatRanOutOfMemoryThere(t *testing.T) {
+	d, sock := startTestDaemon(t)
+	d.UpdateNodeTelemetry("pool-cpu-1", func(n *NodeLive) { n.Warm = true })
+	id, _, err := d.store.CreateJob("app", "check", "normal", 4, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peak, one := 5121, 1
+	_ = d.store.AssignJob(id, "server", 4, 0)
+	_ = d.store.FinishJob(id, "failed", &one, &peak, nil, nil)
+	big := Request{Project: "app", Caller: "check", CPUs: 4, Privacy: "cloud-ok", PreferCloud: true}
+	small := Request{Project: "app", Caller: "typecheck", CPUs: 4, Privacy: "cloud-ok", PreferCloud: true}
+	var held []*Lease
+	defer func() {
+		for _, l := range held {
+			l.Close()
+		}
+	}()
+	// Fill both Colab CPU machines so the server is the only place left.
+	for _, n := range []string{"pool-cpu-1", "pool-cpu2-1"} {
+		d.UpdateNodeTelemetry(n, func(x *NodeLive) { x.State = NodeDown })
+	}
+	if l := got(later(t, sock, small)); l == nil || l.Assign.Node != "server" {
+		t.Fatalf("a job that never ran out of memory should still fall back to the server, got %v", l)
+	} else {
+		held = append(held, l)
+	}
+	if l := got(later(t, sock, big)); l != nil {
+		held = append(held, l)
+		t.Fatalf("a job that ran out of memory on the server went there again: %s", l.Assign.Node)
+	}
+}

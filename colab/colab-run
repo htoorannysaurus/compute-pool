@@ -993,7 +993,15 @@ fi
 cd "$R"; W={shlex.quote(str(work))}
 # files that were uploaded last time and are gone now (deleted or renamed here)
 [ -f .git/colab-files.txt ] && comm -23 <(sort .git/colab-files.txt) <(sort $W/files.txt) | while IFS= read -r f; do rm -f -- "$f"; done
-rm -rf .git; git init -q -b {base or 'main'}; mkdir -p $W/cur $W/dirtycur
+# keep last sync's .git: its index remembers every file's size and time, so `git add -A` only reads changed files
+# instead of all of them. Only our own branches are dropped, so the two commits below start fresh as before.
+if [ -f .git/colab-files.txt ] && git rev-parse --git-dir >/dev/null 2>&1; then
+  git for-each-ref --format='%(refname)' refs/heads refs/remotes | while IFS= read -r ref; do git update-ref -d "$ref"; done
+  git symbolic-ref HEAD refs/heads/{base or 'main'}
+else
+  rm -rf .git; git init -q -b {base or 'main'}
+fi
+git config core.trustctime false; git config gc.auto 0; mkdir -p $W/cur $W/dirtycur
 while IFS=$'\t' read -r st f; do
   [ -e "$f" ] && mkdir -p "$W/cur/$(dirname "$f")" && cp -p -- "$f" "$W/cur/$f"
   if [ "$st" = A ]; then rm -f -- "$f"; else mkdir -p "$(dirname "$f")"; cp -- "$W/base/$f" "$f"; fi

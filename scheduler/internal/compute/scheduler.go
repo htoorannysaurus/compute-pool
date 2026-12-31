@@ -783,6 +783,12 @@ func (d *Daemon) pickNodeLocked(entry *leaseEntry) (string, string) {
 			continue
 		}
 		if id == "server" {
+			// A job kind that already hit the server's 5 GB ceiling fails there again after minutes of swapping: as a
+			// fallback it waits for its first choice instead.
+			if i > 0 && d.store.ServerPeakMB(entry.job.Project, entry.job.Caller) >= serverTooBigMB {
+				lastWhy = "it ran out of memory on the server before, so it waits for a Colab machine"
+				continue
+			}
 			if why := d.serverFullLocked(n, d.effectiveCPUs(sp, entry), i > 0); why != "" {
 				lastWhy = why
 				continue
@@ -820,6 +826,9 @@ func (d *Daemon) pickNodeLocked(entry *leaseEntry) (string, string) {
 	}
 	return "", lastWhy
 }
+
+// serverTooBigMB: a peak this close to the server's MemoryHigh=5G means the run was squeezed and likely failed.
+const serverTooBigMB = 4800
 
 func (d *Daemon) candidateOrder(entry *leaseEntry) []string {
 	wantsGPU := entry.job.ReqVRAMGB > 0 || slices.Contains(entry.needs, "gpu") || slices.Contains(entry.needs, "cuda")
@@ -891,8 +900,9 @@ func (d *Daemon) balancedColabCPUs() []string {
 		if c2.Warm && c2Ready && !c1.Warm && c2.SlotsUsed < 2 {
 			return []string{"pool-cpu2-1", "pool-cpu-1"}
 		}
-		// Both warm (or both cold): balance by slot/CPU load, spilling to cpu2 once cpu1 has >=2 jobs.
-		if c2.Warm && c2Ready && (!c1Ready || c2.SlotsUsed < c1.SlotsUsed || (c2.SlotsUsed == c1.SlotsUsed && c2.CPUsUsed < c1.CPUsUsed)) {
+		// Both warm: cpu1 takes jobs until it has 2, then the less loaded one. With light traffic cpu2 then sits idle and
+		// turns itself off, instead of each stray job restarting its idle clock.
+		if c2.Warm && c2Ready && (!c1Ready || c1.SlotsUsed >= 2 && (c2.SlotsUsed < c1.SlotsUsed || (c2.SlotsUsed == c1.SlotsUsed && c2.CPUsUsed < c1.CPUsUsed))) {
 			return []string{"pool-cpu2-1", "pool-cpu-1"}
 		}
 		if c1.SlotsUsed >= 2 && c2Ready && c2.SlotsUsed < c1.SlotsUsed {

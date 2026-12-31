@@ -162,6 +162,18 @@ func (s *Store) RecordSpeed(key, node string, itemS float64, cutOff bool) error 
 		ON CONFLICT(key, node) DO UPDATE SET item_s = excluded.item_s, updated_at = excluded.updated_at`, key, node, itemS, nowSec())
 }
 
+// ServerPeakMB is the most memory one run of this project and caller used on the server in the last 7 days (0 if none).
+func (s *Store) ServerPeakMB(project, caller string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	peak := 0
+	_ = s.conn.Each(`SELECT COALESCE(MAX(peak_ram_mb), 0) FROM jobs WHERE project = ? AND caller = ? AND node_id = 'server'
+		AND COALESCE(ended_at, queued_at) > ?`, []any{project, caller, nowSec() - 7*86400}, func(r sqlite.Row) {
+		peak = int(r.Float(0))
+	})
+	return peak
+}
+
 // Speeds returns the learned seconds per item of a job kind, per machine.
 func (s *Store) Speeds(key string) map[string]float64 {
 	s.mu.Lock()
