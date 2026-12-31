@@ -978,7 +978,23 @@ def git_sync(name, root, tree_hash=None):
     (work / "files.txt").write_text("\n".join(keep) + "\n")
     (work / "changes.txt").write_text("".join(f"{st}\t{f}\n" for st, f in changes))
     (work / "dirty.txt").write_text("".join(f"{st}\t{f}\n" for st, f in dirty))
-    net(name, ["ssh", "-F", str(SSH_CFG), name, f"mkdir -p {shlex.quote(root)} {shlex.quote(str(work))}"], what="mkdir", capture_output=True)
+    # A worktree new to this runtime starts from another worktree of the same repo already there (copied on the runtime,
+    # not over the network), so the upload below only sends what differs. Only the files that one was sent:
+    # no node_modules, build output or .git, which may be mid-update by another job.
+    seeds_file = STATE / f"seeds-{name}.json"
+    common = os.path.realpath(os.path.join(root, g("rev-parse", "--git-common-dir", text=True).stdout.strip() or ".git"))
+    try: seeds = json.loads(seeds_file.read_text())
+    except (OSError, ValueError): seeds = {}
+    cands = [c for c in seeds.get(common, []) if c != root][-4:]
+    seed_sh = "".join(f"""
+  elif [ -f {shlex.quote(c)}/.git/colab-files.txt ]; then
+    rsync -a --files-from={shlex.quote(c)}/.git/colab-files.txt {shlex.quote(c)}/ {shlex.quote(root)}/ 2>/dev/null
+    mkdir -p {shlex.quote(root)}/.git && cp {shlex.quote(c)}/.git/colab-files.txt {shlex.quote(root)}/.git/; echo {shlex.quote(c)}""" for c in reversed(cands))
+    r = net(name, ["ssh", "-F", str(SSH_CFG), name, f"mkdir -p {shlex.quote(root)} {shlex.quote(str(work))}" + (
+        f"; if [ -f {shlex.quote(root)}/.git/colab-files.txt ]; then :{seed_sh}\n  fi" if cands else "")],
+        what="mkdir", capture_output=True, text=True)
+    seeded = (r.stdout or "").strip().splitlines()[-1:] if cands else []
+    if seeded: log(f"repo {root}: new on {name}, started from {seeded[0]} already there")
     r = net(name, ["rsync", "-az", "--files-from", str(work / "files.txt"), f"{root}/", "-e", f"ssh -F {SSH_CFG}", f"{name}:{root}/"],
             what="repo upload", capture_output=True, text=True)
     if r.returncode not in (0, 23): log("repo upload failed: " + r.stderr[-800:]); sys.exit(4)
@@ -995,7 +1011,7 @@ cd "$R"; W={shlex.quote(str(work))}
 [ -f .git/colab-files.txt ] && comm -23 <(sort .git/colab-files.txt) <(sort $W/files.txt) | while IFS= read -r f; do rm -f -- "$f"; done
 # keep last sync's .git: its index remembers every file's size and time, so `git add -A` only reads changed files
 # instead of all of them. Only our own branches are dropped, so the two commits below start fresh as before.
-if [ -f .git/colab-files.txt ] && git rev-parse --git-dir >/dev/null 2>&1; then
+if [ -f .git/colab-files.txt ] && [ -f .git/HEAD ] && git rev-parse --git-dir >/dev/null 2>&1; then
   git for-each-ref --format='%(refname)' refs/heads refs/remotes | while IFS= read -r ref; do git update-ref -d "$ref"; done
   git symbolic-ref HEAD refs/heads/{base or 'main'}
 else
@@ -1031,6 +1047,9 @@ rm -rf $W
     if r.returncode != 0:
         err = (r.stderr or r.stdout or "").strip()
         log("repo commit failed on the runtime: " + err[-600:]); sys.exit(4)
+    seeds[common] = [c for c in seeds.get(common, []) if c != root] + [root]
+    try: seeds_file.write_text(json.dumps(seeds))
+    except OSError: pass
     log(f"repo {root}: {len(keep)} files uploaded in {time.time() - t:.0f}s, {len(changes)} changed since {base or 'nothing'}"
         + (f"; left out {len(dropped)} secret-looking file(s): {', '.join(dropped[:6])}" if dropped else ""))
     return time.time() - t
