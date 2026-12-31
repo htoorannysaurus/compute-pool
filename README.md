@@ -34,6 +34,7 @@ compute room                                 # how many more jobs fit now, per m
 | `colab/` | `colab-run`: starts, shares and stops Google Colab runtimes over ssh. Works alone too. [Notes](colab/README.md) |
 | `dashboard/` | A web page of what runs and waits, load, memory, units left. Python standard library only. [Notes](dashboard/README.md) |
 | `mcp/` | Optional MCP connector, so Claude chats can start jobs. [Notes](mcp/README.md) |
+| `offload/` | `cpu-offload`: runs jobs on a PC or MacBook over ssh, with a copy of their files kept there |
 | `deploy/` | systemd user units and example settings |
 
 ## Set it up
@@ -77,17 +78,13 @@ Cloudflare Access or an authenticating reverse proxy at `compute.example.com`.
    `dashboard/home_read.py` then reads its load, memory and battery. A machine that is asleep, busy, on battery or running one of
    `COMPUTE_GAME_PROCESSES` gets no jobs.
 2. `compute mac <command>` works now: the command reaches the Mac itself (`ssh laptop ...`), the scheduler only gives it its turn.
-3. To let ordinary jobs go there, you need a helper that copies the files. **It is not in this repo.** Put a program at
-   `~/.local/bin/cpu-offload` (or set `COMPUTE_OFFLOAD_BIN`) that takes:
-
-   ```
-   cpu-offload same --on pc|mac --cwd DIR [--threads N] [--in PATH]... [--out DIR]... [--timeout MIN] -- 'command'
-   cpu-offload run  --on pc|mac [--no-move --page PORT] [--in PATH]... [--out DIR] [--timeout MIN] -- 'command'
-   ```
-
-   `same` makes paths look the same there as here; `run` puts inputs in a folder of their own (`$IN`, `$OUT`). It exits with the
-   command's code, 124 when out of time, and 97 when the machine can't take the job. On 97 the scheduler sends the job elsewhere.
-   Hold a lock on `~/.cache/cpu-offload/pc.lock` or `mac.lock` while a job runs and the dashboard can tell what it uses.
+3. To let ordinary jobs go there, link the helper that copies the files: `ln -s ~/compute-pool/offload/cpu-offload ~/.local/bin/`
+   (or set `COMPUTE_OFFLOAD_BIN`). It needs `rsync` and `python3` on both ends. Each machine keeps a copy of what it was sent
+   (`~/offload-cache` and `~/offload-root`, cleared over 30 GB), so a file it already has is not sent again. Each job's peak memory
+   is measured there and shows in `compute` like a server job's.
+   - **Windows PC:** jobs run in WSL Ubuntu. Run `cpu-offload setup-pc` once: it installs a small guard that stops WSL while one of
+     `COMPUTE_GAME_PROCESSES` runs. On Linux each job watches for those itself.
+   - Optional: `COMPUTE_PC_THREADS` and `COMPUTE_MAC_THREADS` (default 8), `COMPUTE_PC_HOME` and `COMPUTE_MAC_HOME` (asked once if unset).
 
 ## How it decides
 

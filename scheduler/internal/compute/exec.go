@@ -541,5 +541,18 @@ func execWith503Capture(ctx context.Context, bin string, args []string, cwd stri
 	err = cmd.Wait()
 	ec := exitCodeOf(err)
 	saw503 := DetectColab503(stderrBuf.String(), ec)
-	return RunResult{ExitCode: ec, Saw503: saw503}
+	return RunResult{ExitCode: ec, Saw503: saw503, PeakRAMMB: offloadPeakMB(stderrBuf.String())}
+}
+
+// reOffloadPeak: the line cpu-offload's job script prints with the most memory the job used on the PC or Mac.
+var reOffloadPeak = regexp.MustCompile(`(?m)^\[cpu-offload\] peak memory: (\d+) MB$`)
+
+// offloadPeakMB is the last peak cpu-offload reported (a job moved from the PC to the Mac reports twice), 0 if none.
+func offloadPeakMB(stderr string) int {
+	m := reOffloadPeak.FindAllStringSubmatch(stderr, -1)
+	if len(m) == 0 {
+		return 0
+	}
+	v, _ := strconv.Atoi(m[len(m)-1][1])
+	return v
 }

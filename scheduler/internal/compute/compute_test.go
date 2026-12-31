@@ -543,3 +543,13 @@ func TestServerFallbackSkipsJobsThatRanOutOfMemoryThere(t *testing.T) {
 		t.Fatalf("a job that ran out of memory on the server went there again: %s", l.Assign.Node)
 	}
 }
+
+func TestOffloadPeakMB(t *testing.T) {
+	out := "job output\n[cpu-offload] peak memory: 812 MB\n[cpu-offload] moved to the mac\n[cpu-offload] peak memory: 1405 MB\n"
+	if got := offloadPeakMB(out); got != 1405 {
+		t.Fatalf("got %d, want the last one, 1405", got)
+	}
+	if got := offloadPeakMB("a test printed [cpu-offload] peak memory: 9 MB inside a line\n"); got != 0 {
+		t.Fatalf("got %d from a line that is not cpu-offload's own", got)
+	}
+}

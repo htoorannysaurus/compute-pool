@@ -1,0 +1,658 @@
+#!/usr/bin/env python3
+"""cpu-offload: run a CPU-heavy batch command on a PC (Linux, or WSL Ubuntu under Windows) or a
+MacBook instead of the server. Inputs are copied over, the command runs
+in a scratch folder, and whatever it writes to out/ is copied back.
+
+  cpu-offload status
+  cpu-offload run [--on auto|pc|mac] [--in PATH]... [--out DIR] [--needs a,b]
+                  [--server-mins N] [--no-move] [--keep] [--force] -- 'shell command'
+  cpu-offload history [--days N]
+  cpu-offload setup-pc
+
+Settings: COMPUTE_PC_LINUX_HOST, COMPUTE_PC_WINDOWS_HOST, COMPUTE_MAC_HOST, COMPUTE_GAME_PROCESSES (see README.md).
+"""
+import argparse, base64, fcntl, io, json, os, random, re, shlex, shutil, signal, socket, string, subprocess, sys, tarfile, time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+HERE = Path(os.path.realpath(__file__)).parent
+
+def _load_config():
+    """KEY=VALUE lines from ~/.config/compute-pool/config.env (or COMPUTE_POOL_CONFIG); the environment wins."""
+    try: lines = Path(os.environ.get("COMPUTE_POOL_CONFIG") or Path.home() / ".config/compute-pool/config.env").read_text().splitlines()
+    except OSError: return
+    for l in lines:
+        k, eq, v = l.strip().partition("=")
+        if eq and k.strip() and not k.startswith("#"): os.environ.setdefault(k.strip(), v.strip().strip("\"'"))
+
+
+_load_config()
+PC_LINUX_HOST = os.environ.get("COMPUTE_PC_LINUX_HOST", "")
+PC_WINDOWS_HOST = os.environ.get("COMPUTE_PC_WINDOWS_HOST", "")
+MAC_HOST = os.environ.get("COMPUTE_MAC_HOST", "")
+GAMES = [g.strip() for g in os.environ.get("COMPUTE_GAME_PROCESSES", "").split(",") if re.fullmatch(r"[\w. -]+", g.strip())]
+STATE = Path.home() / ".cache" / "cpu-offload"
+HISTORY = Path.home() / ".local" / "state" / "cpu-offload" / "history.jsonl"
+GUARD = r"%USERPROFILE%\cpu-offload\guard.ps1"   # cmd.exe fills in the Windows user folder
+NOT_TAKEN = 97      # with --page: no machine could take it, or a game stopped it; the scheduler tries the other machine
+EX_PREEMPTED = 75   # stopped on the PC because a game started, and not moved
+
+HOSTS = {
+    # threads: what the job is told to use ($OFFLOAD_THREADS); nice: Unix priority of the job
+    "pc":  dict(ssh=PC_WINDOWS_HOST or PC_LINUX_HOST, threads=int(os.environ.get("COMPUTE_PC_THREADS", "8")), prio="", path="",
+                # measured Nov 24 2026 over the LAN, MB/s
+                up=35, down=17, label="Windows PC (WSL Ubuntu, 10 threads)"),
+    # utility QoS + nice 19: alone it runs at ~95% speed; next to an Xcode build it gets ~18% of the CPU
+    "mac": dict(ssh=MAC_HOST, threads=int(os.environ.get("COMPUTE_MAC_THREADS", "8")), prio="taskpolicy -c utility nice -n 19 ", path="/opt/homebrew/bin:/usr/local/bin:",
+                up=20, down=6, label="MacBook Pro (M1 Pro, low priority)"),
+}
+# The PC may start either Windows or Linux; pc_system() puts the one that is running into HOSTS["pc"].
+PC_WINDOWS = dict(HOSTS["pc"], linux=False, ssh=PC_WINDOWS_HOST)
+PC_LINUX = dict(HOSTS["pc"], linux=True, ssh=PC_LINUX_HOST, prio="nice -n 19 ", path="$HOME/.local/bin:",
+                label="PC (Linux)")
+HOSTS["pc"] = dict(PC_WINDOWS if PC_WINDOWS_HOST else PC_LINUX)
+# True on Linux while a game runs: one of COMPUTE_GAME_PROCESSES (Linux shows only the first 15 letters of a name; cpu-offload-sta
+# is the test stand-in), gamescope, or a Steam game.
+GAMING = "{ pgrep -x '" + "|".join(re.escape(g[:15]) for g in [*GAMES, "cpu-offload-sta"]) + "|gamescope(-wl)?' || pgrep -f '[S]teamLaunch AppId='; } >/dev/null 2>&1"
+ORDER = ["pc", "mac"]
+AUTO_NEEDS = ["ffmpeg", "ffprobe", "whisper-cli"]
+# programs history may name; anything else is stored as "other", so no private name can slip in
+KNOWN_PROGRAMS = ["qmd", "cass", "python3", "python", "node", "bun", "cargo", "go", "make", "git", "sox", "flac",
+                  "lame", "magick", "convert", "tar", "gzip", "xz", "zstd", "perl", "bash", "sh"]
+
+
+def log(msg):
+    print(f"[cpu-offload] {msg}", file=sys.stderr, flush=True)
+
+
+def ssh_argv(host, remote, page=None):
+    """page=(their port, our port): the job can open a page of this server at its own localhost."""
+    back = ["-o", "ExitOnForwardFailure=yes", "-R", f"{page[0]}:127.0.0.1:{page[1]}"] if page else []
+    return ["ssh", *back, "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=15",
+            "-o", "ServerAliveCountMax=3", "-o", "BatchMode=yes", HOSTS[host]["ssh"], remote]
+
+
+def pc_system():
+    try:
+        if not (PC_LINUX_HOST and PC_WINDOWS_HOST):
+            linux = bool(PC_LINUX_HOST)       # only one of them is set: that is the PC
+        else:                                 # both: Linux when its address answers on ssh's port
+            g = subprocess.run(["ssh", "-G", PC_LINUX_HOST], capture_output=True, text=True, timeout=10).stdout
+            conf = dict(l.split(" ", 1) for l in g.splitlines() if " " in l)
+            socket.create_connection((conf.get("hostname", PC_LINUX_HOST.split("@")[-1]), int(conf.get("port", 22))), 2).close()
+            linux = True
+    except (OSError, subprocess.SubprocessError):
+        linux = False
+    HOSTS["pc"].update(PC_LINUX if linux else PC_WINDOWS)
+
+
+def game_watch(host, job):
+    """Lines for a run script: on Linux the job itself stops when a game starts (on Windows, guard.ps1 does it)."""
+    if not HOSTS[host].get("linux"):
+        return "gp="
+    return f"""( while sleep 5; do {GAMING} || continue
+  touch "{job}/preempted"; kill -TERM -$jp 2>/dev/null; sleep 5; kill -KILL -$jp 2>/dev/null; break; done ) </dev/null >/dev/null 2>&1 &
+gp=$!"""
+
+
+def remote_cmd(host, words):
+    """A command run in the job user's home on the host. Words must not need cmd.exe quoting."""
+    if host == "pc" and not HOSTS["pc"]["linux"]:
+        return "wsl -d Ubuntu --cd ~ -- " + " ".join(words)
+    return "cd ~ && " + " ".join(shlex.quote(w) for w in words)
+
+
+def sh(argv, timeout=60, **kw):
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **kw)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(argv, 124, "", "timeout")
+
+
+def game_on():
+    """True if a game (COMPUTE_GAME_PROCESSES, or the test stand-in) is running on the PC, None if the PC is unreachable."""
+    if HOSTS["pc"]["linux"]:
+        r = sh(ssh_argv("pc", f"{GAMING} && echo GAME || echo CLEAR"), 30)
+        return {"GAME": True, "CLEAR": False}.get(r.stdout.strip())
+    r = sh(ssh_argv("pc", f"powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {GUARD} -Check"), 30)
+    out = r.stdout.strip()
+    if "GAME" in out:
+        return True
+    if "CLEAR" in out:
+        return False
+    return None
+
+
+def reachable(host):
+    return sh(ssh_argv(host, "echo ok"), 20).stdout.strip() == "ok"
+
+
+def has_tools(host, tools):
+    if not tools:
+        return True
+    if host == "pc" and not HOSTS["pc"]["linux"]:
+        r = sh(ssh_argv("pc", "wsl -d Ubuntu -- which " + " ".join(tools)), 60)
+    else:
+        r = sh(ssh_argv(host, f"PATH={HOSTS[host]['path']}$PATH; for t in {' '.join(tools)}; do command -v $t >/dev/null || exit 1; done"), 30)
+    return r.returncode == 0
+
+
+def check_host(host, tools):
+    """Returns (ok, reason)."""
+    if host == "pc":
+        pc_system()
+        g = game_on()
+        if g is None:
+            return False, "unreachable (off or asleep)"
+        if g:
+            return False, "a game is running"
+    elif not reachable(host):
+        return False, "unreachable (away from home or asleep)"
+    if not has_tools(host, tools):
+        return False, f"missing one of: {', '.join(tools)}"
+    return True, "ready"
+
+
+class Slot:
+    """One job per machine at a time, across every chat on the server. The Mac has a second place (n=2) for `same` jobs."""
+    def __init__(self, host, n=1):
+        STATE.mkdir(parents=True, exist_ok=True)
+        self.path = STATE / (f"{host}.lock" if n == 1 else f"{host}-{n}.lock")
+        self.f = open(self.path, "a+")
+
+    def try_take(self, desc):
+        try:
+            fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        self.f.seek(0); self.f.truncate(); self.f.write(desc); self.f.flush()
+        return True
+
+    def holder(self):
+        try:
+            fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return self.path.read_text().strip() or "busy"
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+        return None
+
+
+def fmt_bytes(n):
+    for u in ["B", "KB", "MB", "GB"]:
+        if n < 1024 or u == "GB":
+            return f"{n:.1f} {u}" if u != "B" else f"{n} B"
+        n /= 1024
+
+
+def input_bytes(paths):
+    total = 0
+    for p in paths:
+        p = Path(p)
+        if p.is_dir():
+            total += sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+        elif p.exists():
+            total += p.stat().st_size
+    return total
+
+
+def copy_secs(host, size):
+    return size / (HOSTS[host]["up"] * 1e6) + size / 2 / (HOSTS[host]["down"] * 1e6) + 8
+
+
+def run_script(host, jid, page=None):
+    h = HOSTS[host]
+    web = f'export PAGE_URL=http://localhost:{page[0]} OUT="$PWD/out" IN="$PWD/in"' if page else ""
+    threads = h["threads"]
+    env_threads = os.environ.get("OFFLOAD_THREADS", "").strip()
+    if env_threads.isdigit():
+        threads = max(1, min(h["threads"], int(env_threads)))
+    # The job gets its own process group. A watcher reads stdin: when the server side goes
+    # away (chat killed, connection lost), stdin closes and the whole job is stopped, so
+    # nothing is left running on the machine.
+    return f"""#!/bin/bash
+cd "$(dirname "$0")" || exit 98
+export PATH="{h['path']}$PATH" OFFLOAD_THREADS={threads} OFFLOAD_HOST={host} IN=in OUT=out
+{web}
+mkdir -p out
+set -m
+{h['prio']}bash job.sh </dev/null &
+jp=$!
+( cat >/dev/null; kill -TERM -$jp 2>/dev/null; sleep 5; kill -KILL -$jp 2>/dev/null ) &
+wp=$!
+# memory: every 2 s, the job's whole process group; the peak goes back to `compute`
+( pk=0; while kill -0 $jp 2>/dev/null; do s=$(ps -A -o pgid=,rss= | awk -v g=$jp '$1==g{{t+=$2}}END{{print t+0}}'); [ "${{s:-0}}" -gt "$pk" ] && {{ pk=$s; echo $pk > "./peak_kb"; }}; sleep 2; done ) </dev/null >/dev/null 2>&1 &
+mp=$!
+{game_watch(host, ".")}
+wait $jp; rc=$?
+kill $mp 2>/dev/null; wait $mp 2>/dev/null; [ -s "./peak_kb" ] && echo "[cpu-offload] peak memory: $(( $(cat "./peak_kb") / 1024 )) MB" >&2
+kill -TERM -$wp ${{gp:+-$gp}} 2>/dev/null
+exit $rc
+"""
+
+
+def send_inputs(host, jid, inputs, command, page=None):
+    base = f"offload/{jid}"
+    sh(ssh_argv(host, remote_cmd(host, ["find", "offload", "-mindepth", "1", "-maxdepth", "1", "-mtime", "+0",
+                                        "-exec", "rm", "-rf", "{}", "+"])), 60)
+    if inputs and send_cached(host, jid, inputs):
+        inputs = []                       # already in place: the tar below carries only the job's two scripts
+    p = subprocess.Popen(ssh_argv(host, remote_cmd(host, ["tar", "-xf", "-"])), stdin=subprocess.PIPE,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        _write_tar(p.stdin, base, inputs, command, host, jid, page)
+    except (BrokenPipeError, OSError):
+        pass
+    err = p.stderr.read().decode(errors="replace")
+    return p.wait() == 0, err
+
+
+CACHE, CACHE_MAX_GB = "offload-cache", 30
+
+
+def send_cached(host, jid, inputs):
+    """Inputs go through a copy the machine keeps (~/offload-cache, one folder per input path here), so a file it already
+    has is not sent again; the job's in/ is then hard-linked from it, which takes no extra space. False (send them
+    the old way) when anything fails.."""
+    import hashlib
+    h = HOSTS[host]
+    ssh = "ssh " + " ".join(shlex.quote(x) for x in ssh_argv(host, "")[1:-2])
+    far_rsync = ["--rsync-path=wsl -d Ubuntu --cd ~ -- rsync"] if host == "pc" and not h.get("linux") else []
+    keys = [hashlib.sha1(os.path.abspath(s).encode()).hexdigest()[:12] for s in inputs]
+    size = sh(ssh_argv(host, remote_cmd(host, ["du", "-sk", CACHE])), 60).stdout.split()
+    if size and size[0].isdigit() and int(size[0]) > CACHE_MAX_GB << 20:
+        log(f"{host}: clearing the kept copies of inputs (over {CACHE_MAX_GB} GB)")
+        sh(ssh_argv(host, remote_cmd(host, ["rm", "-rf", CACHE])), 300)
+    made = sh(ssh_argv(host, remote_cmd(host, ["mkdir", "-p", f"offload/{jid}/in"] + [f"{CACHE}/{k}" for k in keys])), 60)
+    if made.returncode != 0:
+        return False
+    for src, k in zip(inputs, keys):
+        # -L like the tar it replaces (links are followed); --delete keeps a folder input exactly as it is here
+        r = sh(["rsync", "-aL", "--delete", "--no-owner", "--no-group", "-e", ssh, *far_rsync,
+                os.path.abspath(src).rstrip("/"), f"{h['ssh']}:{CACHE}/{k}/"], 6 * 3600)
+        if r.returncode != 0:
+            log(f"{host}: kept copy failed ({r.stderr.strip()[-200:]}); sending inputs the old way")
+            return False
+    for k in keys:
+        r = sh(ssh_argv(host, remote_cmd(host, ["rsync", "-a", f"--link-dest=../../../{CACHE}/{k}/", f"{CACHE}/{k}/", f"offload/{jid}/in/"])), 600)
+        if r.returncode != 0:
+            log(f"{host}: could not link inputs ({r.stderr.strip()[-200:]}); sending them the old way")
+            return False
+    return True
+
+
+def _write_tar(stream, base, inputs, command, host, jid, page=None):
+    with tarfile.open(fileobj=stream, mode="w|", dereference=True) as t:
+        for name, text in [("job.sh", command + "\n"), ("run.sh", run_script(host, jid, page))]:
+            data = text.encode()
+            ti = tarfile.TarInfo(f"{base}/{name}"); ti.size = len(data); ti.mode = 0o755; ti.mtime = time.time()
+            t.addfile(ti, io.BytesIO(data))
+        for src in inputs:
+            t.add(src, arcname=f"{base}/in/{Path(src).name}")
+    stream.close()
+
+
+def run_job(host, jid, page=None, minutes=None):
+    """Runs attached; job output streams through. Returns the exit code, 124 when it ran out of time."""
+    p = subprocess.Popen(ssh_argv(host, remote_cmd(host, ["bash", f"offload/{jid}/run.sh"]), page),
+                         stdin=subprocess.PIPE)   # kept open as the job's liveness signal
+    try:
+        return p.wait(minutes * 60 if minutes else None)
+    except subprocess.TimeoutExpired:
+        log(f"stopped after {minutes:g} min")
+        p.stdin.close(); p.wait(); return 124
+    except KeyboardInterrupt:
+        p.stdin.close(); p.wait(); raise
+    finally:
+        if p.stdin and not p.stdin.closed:
+            p.stdin.close()
+
+
+def fetch(host, jid, outdir):
+    outdir.mkdir(parents=True, exist_ok=True)
+    tar = ["tar", "-cf", "-"] if host == "pc" else ["tar", "--no-xattrs", "--no-mac-metadata", "-cf", "-"]
+    src = subprocess.Popen(ssh_argv(host, remote_cmd(host, tar + ["-C", f"offload/{jid}", "out"])),
+                           stdout=subprocess.PIPE)
+    dst = subprocess.run(["tar", "-xf", "-", "-C", str(outdir), "--strip-components=1"], stdin=src.stdout)
+    src.stdout.close()
+    return src.wait() == 0 and dst.returncode == 0
+
+
+def clean(host, jid):
+    sh(ssh_argv(host, remote_cmd(host, ["rm", "-rf", f"offload/{jid}"])), 60)
+
+
+def pick(order, tools, desc, wait=True, page=False):
+    """Returns (host, slot) for the first machine that is ready and free, waiting if all ready ones are busy."""
+    announced = False
+    while True:
+        ready = []
+        for h in order:
+            ok, why = check_host(h, tools)
+            if not ok:
+                if not announced:
+                    log(f"skip {h}: {why}")
+                continue
+            ready.append(h)
+            for n in (1, 2) if page and h == "mac" else (1,):     # the scheduler lets two of these on the Mac
+                s = Slot(h, n)
+                if s.try_take(desc):
+                    return h, s
+            if not announced:
+                log(f"{h} is busy with another job: {s.path.read_text().strip()}")
+        if not ready:
+            return None, None
+        if not wait:
+            return None, None
+        announced = True
+        time.sleep(20)
+
+
+def program_name(command, tools):
+    """The main program of a job, never its arguments or paths."""
+    words = {w.rsplit("/", 1)[-1] for w in re.split(r"""[\s;|&()<>`"'$={}]+""", command)}
+    for t in AUTO_NEEDS:
+        if t in words:
+            return t
+    for t in tools:
+        if re.fullmatch(r"[\w.+-]{1,40}", t):
+            return t
+    return next((t for t in KNOWN_PROGRAMS if t in words), "other")
+
+
+class Record:
+    """One line in the history file per job. Nothing here may ever break or delay a job."""
+    def __init__(self):
+        self.d = None   # stays None for a usage mistake, which is not a job
+        self.timing = None
+
+    def begin(self, command, tools, size, server_mins):
+        self.command, self.tools = command, tools
+        self.d = dict(start=time.time(), program=None, machine=None, copy_s=0.0, run_s=0.0, input_bytes=size,
+                      server_mins=server_mins, exit=None, results_back=None, outcome=None)
+
+    def clock(self, key=None):
+        """Books the time since the last call to its phase, then starts timing `key` (copy_s, run_s or nothing)."""
+        now, d = time.time(), self.d
+        if self.timing:
+            d[self.timing[0]] += now - self.timing[1]
+        self.timing = (key, now) if key else None
+
+    def write(self, code, outcome=None):
+        d, self.d, timing = self.d, None, self.timing    # one line only, even if a signal lands while writing
+        if d is None:
+            return
+        try:
+            if timing:      # cancelled partway through a phase
+                d[timing[0]] += time.time() - timing[1]
+            d["outcome"] = outcome or d["outcome"] or "failed"
+            d["exit"] = code
+            d["start"] = datetime.fromtimestamp(d["start"]).astimezone().isoformat(timespec="seconds")
+            d["program"] = program_name(self.command, self.tools)
+            for k in ("copy_s", "run_s", "lost_s"):
+                if k in d:
+                    d[k] = round(d[k], 1)
+            HISTORY.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd = os.open(HISTORY, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                os.write(fd, (json.dumps(d) + "\n").encode())    # one O_APPEND write: jobs ending together cannot mix lines
+            finally:
+                os.close(fd)
+        except Exception as e:
+            try:
+                log(f"note: could not write history: {e}")
+            except Exception:
+                pass
+
+
+def cmd_run(a):
+    rec = Record()
+
+    def on_signal(num, frame):
+        rec.write(128 + num, "cancelled")
+        signal.signal(num, signal.SIG_DFL)      # then end exactly as without the handler
+        os.kill(os.getpid(), num)
+
+    for num in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(num) == signal.SIG_DFL:
+            signal.signal(num, on_signal)
+    try:
+        run(a, rec)
+    except SystemExit as e:
+        rec.write(e.code)
+        raise
+    except KeyboardInterrupt:
+        rec.write(130, "cancelled")
+        raise
+    except BaseException:
+        rec.write(1, "failed")
+        raise
+
+
+def run(a, rec):
+    command = " ".join(a.command).strip()
+    if command.startswith("-- "):
+        command = command[3:]
+    if not command:
+        sys.exit("cpu-offload run: give the command after --")
+    gate_bin = shutil.which("compute-gate") or str(Path.home() / ".local/bin/compute-gate")
+    try:
+        if subprocess.run([gate_bin, "door", "cpu-offload", "run"], timeout=5).returncode == 3:
+            sys.exit(3)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    for p in a.inp:
+        if not Path(p).exists():
+            sys.exit(f"cpu-offload: input not found: {p}")
+    tools = [t for t in (a.needs.split(",") if a.needs else []) if t]
+    tools += [t for t in AUTO_NEEDS if t in command and t not in tools]
+    if a.page:
+        tools.append("node")
+    jid = time.strftime("%Y%m%d-%H%M%S-") + "".join(random.choices(string.ascii_lowercase + string.digits, k=4))
+    outdir = Path(a.out or f"cpu-offload-{jid}").resolve()
+
+    size = input_bytes(a.inp)
+    rec.begin(command, tools, size, a.server_mins)
+    order = ORDER if a.on == "auto" else [a.on]
+    # copy-cost check against the slowest candidate: inputs up, plus results back (assumed half the input size)
+    secs = max(copy_secs(h, size) for h in order)
+    log(f"inputs {fmt_bytes(size)}; copying costs about {secs:.0f}s")
+    if a.server_mins and secs > a.server_mins * 60 / 2 and not a.force:
+        log(f"not worth it: copying (~{secs:.0f}s) is more than half of the ~{a.server_mins:g} min the server "
+            "would take. Run it on the server, or pass --force.")
+        rec.d["outcome"] = "not_worth_copying"
+        sys.exit(4)
+    if "-c copy" in command and not a.force:
+        log("note: '-c copy' is a stream copy, which is disk-bound, not CPU-bound; it is usually faster on the server.")
+
+    attempts = list(order)
+    while attempts:
+        host, slot = pick(attempts, tools, f"{jid} from pid {os.getpid()}: {command[:80]}", page=bool(a.page))
+        if host == "pc" and a.page and not HOSTS["pc"]["linux"]:
+            log("the PC takes these jobs only in Linux"); host = None
+        if not host:
+            log("no machine is free to take it. Run it on the server, or try again later.")
+            rec.d["outcome"] = rec.d["outcome"] or "no_machine"
+            sys.exit(NOT_TAKEN if a.page else 3)
+        page = (random.randint(20000, 29999), a.page) if a.page else None
+        log(f"job {jid} -> {HOSTS[host]['label']}")
+        if rec.d["outcome"] == "stopped_game":
+            rec.d.update(moved=True, lost_s=rec.d["run_s"], run_s=0.0)
+        rec.d.update(machine=host, outcome=None)
+        rec.clock("copy_s")
+        ok, err = send_inputs(host, jid, a.inp, command, page)
+        rec.clock()
+        if not ok:
+            rec.d["outcome"] = "failed"
+            log(f"copy to {host} failed: {err.strip()[:300]}")
+            clean(host, jid); slot = None
+            attempts.remove(host); continue
+        t0 = time.time()
+        rec.clock("run_s")
+        rc = run_job(host, jid, page, a.timeout)
+        dur = time.time() - t0
+        rec.clock()
+        if host == "pc" and rc != 0 and game_on():
+            log(f"stopped on the PC after {dur:.0f}s because a game started")
+            clean(host, jid); slot = None
+            rec.d["outcome"] = "stopped_game"
+            if a.no_move or "mac" not in ORDER:
+                sys.exit(NOT_TAKEN if a.page else EX_PREEMPTED)
+            log("moving it to the MacBook and starting it again from the beginning")
+            attempts = ["mac"]; continue
+        rec.clock("copy_s")
+        if rc == 124 and a.timeout:
+            outdir = outdir.with_name(outdir.name + ".partial")
+        got = fetch(host, jid, outdir)
+        rec.clock()
+        rec.d.update(results_back=got, outcome="finished" if got and rc == 0 else "failed")
+        if not a.keep:
+            clean(host, jid)
+        log(f"{host} finished in {dur:.0f}s with exit code {rc}; results {'in ' + str(outdir) if got else 'NOT copied back'}")
+        sys.exit(rc if got else (rc or 5))
+    log("every machine failed to take the job")
+    sys.exit(3)
+
+
+def cmd_status(a):
+    for h in ORDER:
+        ok, why = check_host(h, [])
+        busy = Slot(h).holder()
+        line = f"{h:4} {'ready' if ok else 'not usable'}: {why if not ok else HOSTS[h]['label']}"
+        if busy:
+            line += f" | running: {busy}"
+        print(line)
+
+
+def fmt_secs(s):
+    s = round(s)
+    if s < 60:
+        return f"{s}s"
+    m = round(s / 60)
+    return f"{m} min" if m < 60 else f"{m // 60}h {m % 60:02d}m"
+
+
+def cmd_history(a):
+    rows, first = [], None
+    since = datetime.now().astimezone() - timedelta(days=a.days)
+    try:
+        lines = HISTORY.read_text(errors="replace").splitlines()
+    except FileNotFoundError:
+        lines = []
+    for line in lines:
+        try:
+            d = json.loads(line)
+            d["at"] = datetime.fromisoformat(d["start"])
+            d["outcome"], d["machine"], d["copy_s"] + d["run_s"]
+            first = min(first or d["at"], d["at"])
+            if d["at"] >= since:
+                rows.append(d)
+        except (ValueError, KeyError, TypeError):
+            continue    # a damaged line must not hide the rest
+    head = f"Last {a.days:g} days: {len(rows)} job{'s' * (len(rows) != 1)}"
+    if first and first > since:
+        head += f" (records start {first:%b %-d, %Y})"
+    print(head)
+    if not rows:
+        return
+    names = {"pc": "PC", "mac": "MacBook"}
+    n = lambda rs, o: sum(r["outcome"] == o for r in rs)
+    for h in ORDER:
+        rs = [r for r in rows if r["machine"] == h]
+        if rs:
+            line = f"  {names[h]:11} {len(rs)} job{'s' * (len(rs) != 1)}: {n(rs, 'finished')} finished, {n(rs, 'failed')} failed"
+            for o, text in [("stopped_game", "stopped for a game"), ("cancelled", "cancelled")]:
+                if n(rs, o):
+                    line += f", {n(rs, o)} {text}"
+            print(line)
+    print(f"  No machine free: {n(rows, 'no_machine')}")
+    if n(rows, "not_worth_copying"):
+        print(f"  Not worth copying: {n(rows, 'not_worth_copying')}")
+    waiting = sum(r["outcome"] == "cancelled" and not r["machine"] for r in rows)
+    if waiting:
+        print(f"  Cancelled before starting: {waiting}")
+    moved = [r for r in rows if r.get("moved")]
+    if moved:
+        print(f"  Stopped on the PC for a game and moved to the MacBook: {len(moved)} "
+              f"({fmt_secs(sum(r.get('lost_s', 0) for r in moved))} of PC work lost)")
+    run_s, copy_s = sum(r["run_s"] + r.get("lost_s", 0) for r in rows), sum(r["copy_s"] for r in rows)
+    print(f"  Total time: {fmt_secs(run_s)} running, {fmt_secs(copy_s)} copying")
+    est = [r for r in rows if r["outcome"] == "finished" and r.get("server_mins")]
+    if est:
+        server = sum(r["server_mins"] * 60 for r in est)
+        took = sum(r["run_s"] + r["copy_s"] + r.get("lost_s", 0) for r in est)
+        diff = f"{fmt_secs(server - took)} saved" if server >= took else f"{fmt_secs(took - server)} slower"
+        print(f"  Estimate: {diff}. {len(est)} finished job{'s' * (len(est) != 1)} came with a guess of the server time: "
+              f"{fmt_secs(server)} there, {fmt_secs(took)} here")
+    bad = sorted((r for r in rows if r["outcome"] == "failed"), key=lambda r: r["at"], reverse=True)
+    if bad:
+        print("Recent failures:" if len(bad) <= 5 else f"Recent failures (5 of {len(bad)}):")
+        for r in bad[:5]:
+            why = "" if r.get("results_back") else ", nothing copied back"
+            print(f"  {r['at']:%b %-d %-I:%M %p}  {names.get(r['machine'], '-')}  {r.get('program')}  "
+                  f"exit code {r.get('exit')} after {fmt_secs(r['run_s'])}{why}")
+
+
+def cmd_setup_pc(a):
+    """Copies the guard script to the PC and (re)registers its scheduled task."""
+    pc_system()
+    if HOSTS["pc"]["linux"]:
+        sys.exit("The PC is running Linux, where each job watches for games itself. This is for Windows only.")
+    src = HERE / "pc" / "guard.ps1"
+    sh(ssh_argv("pc", "mkdir cpu-offload"), 30)         # in the Windows user folder; fails harmlessly when it exists
+    games = Path(STATE / "games.txt"); STATE.mkdir(parents=True, exist_ok=True); games.write_text("\r\n".join(GAMES) + "\r\n")
+    r = sh(["scp", "-q", str(src), str(games), f"{PC_WINDOWS_HOST}:cpu-offload/"], 60)
+    if r.returncode != 0:
+        sys.exit(f"copy failed: {r.stderr}")
+    ps = (HERE / "pc" / "register-guard.ps1").read_text()
+    enc = base64.b64encode(ps.encode("utf-16-le")).decode()
+    r = sh(ssh_argv("pc", f"powershell -NoProfile -NonInteractive -EncodedCommand {enc}"), 60)
+    print(r.stdout.strip() or r.stderr.strip())
+
+
+def cmd_same(a):
+    gate_bin = shutil.which("compute-gate") or str(Path.home() / ".local/bin/compute-gate")
+    try:
+        if subprocess.run([gate_bin, "door", "cpu-offload", "run"], timeout=5).returncode == 3:
+            sys.exit(3)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    sys.path.insert(0, str(HERE))
+    import home_run
+    STATE.mkdir(parents=True, exist_ok=True)
+    sys.exit(home_run.run(a, sys.modules[__name__]))
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="cpu-offload", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status")
+    h = sub.add_parser("history", help="how past jobs went")
+    h.add_argument("--days", type=float, default=30)
+    sub.add_parser("setup-pc")
+    r = sub.add_parser("run")
+    r.add_argument("--on", choices=["auto", "pc", "mac"], default="auto")
+    r.add_argument("--in", dest="inp", action="append", default=[], help="file or folder to copy into in/ (repeat)")
+    r.add_argument("--out", help="where out/ lands on the server (default ./cpu-offload-<job>)")
+    r.add_argument("--needs", help="comma list of commands the machine must have (ffmpeg etc. are detected)")
+    r.add_argument("--server-mins", type=float, help="how long the job would take on the server; refuses if copying costs more than half")
+    r.add_argument("--page", type=int, metavar="PORT", help="a page of this server the job opens, as $PAGE_URL (see `compute pictures`)")
+    r.add_argument("--timeout", type=float, metavar="MIN", help="stop it after this long; what it wrote lands in DIR.partial")
+    r.add_argument("--no-move", action="store_true", help="if a game stops it on the PC, exit 75 instead of rerunning on the Mac")
+    r.add_argument("--keep", action="store_true", help="leave the scratch folder on the machine")
+    r.add_argument("--force", action="store_true")
+    r.add_argument("command", nargs=argparse.REMAINDER)
+    m = sub.add_parser("same", help="used by `compute`: run a job at the server's own paths (home_run.py)")
+    m.add_argument("--on", choices=["pc", "mac"], required=True)
+    m.add_argument("--cwd", required=True)
+    m.add_argument("--in", dest="inp", action="append", default=[])
+    m.add_argument("--out", action="append", default=[])
+    m.add_argument("--timeout", type=int)
+    m.add_argument("--threads", type=int)
+    m.add_argument("command", nargs=argparse.REMAINDER)
+    a = ap.parse_args()
+    {"run": cmd_run, "same": cmd_same, "status": cmd_status, "history": cmd_history, "setup-pc": cmd_setup_pc}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()
